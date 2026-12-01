@@ -1970,7 +1970,7 @@ export type Database = {
           device_id: string | null
           document_id: string | null
           id: string
-          is_anonymous: boolean | null
+          is_anonymous: boolean
           kind: string
           member_id: string | null
           message: string
@@ -1985,7 +1985,7 @@ export type Database = {
           device_id?: string | null
           document_id?: string | null
           id: string
-          is_anonymous?: never
+          is_anonymous: boolean
           kind: string
           member_id?: string | null
           message: string
@@ -1999,7 +1999,7 @@ export type Database = {
           device_id?: string | null
           document_id?: string | null
           id?: string
-          is_anonymous?: never
+          is_anonymous?: boolean
           kind?: string
           member_id?: string | null
           message?: string
@@ -3368,7 +3368,7 @@ export type Database = {
           device_id: string | null
           document_id: string | null
           id: string
-          is_anonymous: boolean | null
+          is_anonymous: boolean
           kind: string
           member_id: string | null
           message: string
