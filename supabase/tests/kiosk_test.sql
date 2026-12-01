@@ -396,6 +396,11 @@ begin
   insert into zz_tests.results (name, ok, detail) values ('pqrs: cédula mal escrita → se guarda igual (anónima)', v->>'result' = 'saved', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', 'Las pesas quedan tiradas en el piso');
   insert into zz_tests.results (name, ok, detail) values ('pqrs: mismo texto de la misma tablet en 10 min → duplicate', v->>'result' = 'duplicate', v::text);
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q5'), 'queja',
+    'Las pesas quedan tiradas en el piso', '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: mismo texto pero con cédula (otra persona) → saved (CAO11-1)', v->>'result' = 'saved', v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', 'Las pesas quedan tiradas en el piso', '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: la misma persona y el mismo texto en 10 min → duplicate', v->>'result' = 'duplicate', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat(chr(160), 12));
   insert into zz_tests.results (name, ok, detail) values ('pqrs: solo espacios especiales → invalid', v->>'result' = 'invalid', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat(chr(8203), 12) || 'ab' || repeat(E'\n', 12));
@@ -411,6 +416,7 @@ begin
   insert into zz_tests.results (name, ok, detail) values ('pqrs: token falso → unauthorized', v->>'result' = 'unauthorized', v::text);
 end $$;
 reset role;
+delete from public.pqrs where id = (select val::uuid from zz_tests.ctx where key = 'q5'); -- no cuenta para los topes
 
 insert into zz_tests.results (name, ok, detail)
 select 'pqrs: anónima sin miembro ni cédula (S5)', member_id is null and document_id is null and is_anonymous

@@ -9,6 +9,7 @@
 | `migrations/0031` | Aviso push al entrar en "por vencer", recordatorio de mensualidad por WhatsApp y medios de pago con QR (D50, D51). Aplicada en producción el 2026-11-13. |
 | `migrations/0032` | Pagos reportados por el atleta con comprobante y confirmación desde Pendientes (D52). Aplicada en producción el 2026-11-13. |
 | `migrations/0033` | Tablet del box (RöK BoX Kiosco, D53): credencial propia y revocable, consulta de membresía por cédula con topes, PQRS y avisos al staff. **Solo en DEV.** |
+| `migrations/0034` | Tablet del box: el dedupe de PQRS por texto exige también la misma persona (red team CAO11-1 del kiosco). **Solo en DEV.** |
 | `functions/send-push` | Edge Function que envía los avisos como Web Push (F5). |
 | `scripts/configure-push.mjs` | Configura el secreto entre la base y `send-push` (Vault + secreto de la función). |
 | `scripts/prod/` | Paso a producción: prechequeo, correcciones de datos (E17/E18), alta de socios y poschequeo. Se usan según [`docs/RUNBOOK_PRODUCCION.md`](../docs/RUNBOOK_PRODUCCION.md). |
