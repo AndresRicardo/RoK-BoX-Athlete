@@ -1,0 +1,503 @@
+-- kiosk_test.sql — Tests de la tablet del box (0033_kiosk.sql, D53): vinculación, consulta de membresía,
+-- topes, PQRS, permisos de anon y vista de staff.
+-- Ejecutar:  supabase db query --linked -f supabase/tests/kiosk_test.sql
+-- Todo corre en una transacción que se revierte al final: no deja datos. Resumen en la última fila.
+--
+-- Usuarios del seed: coach 3333…, atleta 4444… (vinculado a "ZZTEST Atleta Dev"). Se crea un socio de prueba 7777….
+-- Ojo: now() no avanza dentro de la transacción; las ventanas de los topes se prueban con filas fechadas a mano.
+
+begin;
+
+create schema zz_tests;
+create table zz_tests.results (n serial primary key, name text not null, ok boolean not null, detail text);
+create table zz_tests.ctx (key text primary key, val text);
+grant usage on schema zz_tests to anon, authenticated;
+grant all on all tables in schema zz_tests to anon, authenticated;
+grant all on all sequences in schema zz_tests to anon, authenticated;
+
+insert into auth.users (instance_id, id, aud, role, email, encrypted_password, created_at, updated_at)
+values ('00000000-0000-0000-0000-000000000000', '77777777-7777-7777-7777-777777777777',
+        'authenticated', 'authenticated', 'kiosk.socio.test@rokbox.co', '', now(), now());
+insert into public.user_roles (user_id, role) values ('77777777-7777-7777-7777-777777777777', 'partner');
+
+-- Miembros de prueba (cédulas que empiezan por 000 para no chocar con las de DEV).
+insert into public.members (document_id, full_name, source, is_active) values
+  ('000990001', 'JUAN ZZTEST PEREZ', 'hikcentral', true),
+  ('000990002', 'Ana ZZTEST Tiquetera', 'app', true),
+  ('000990003', 'Bloq ZZTEST', 'app', true),
+  ('000990004', 'Sinplan ZZTEST', 'app', true),
+  ('000990005', 'Inactivo ZZTEST', 'app', false),
+  ('000990006', 'Vencido ZZTEST', 'app', true),
+  ('000990007', 'Sinclases ZZTEST', 'app', true);
+insert into public.memberships (member_id, plan_name, plan_kind, valid_from, valid_until, access_enabled,
+                                classes_total, classes_used)
+select id, 'ZZ', k, now() - interval '10 days', now() + d, a, ct, cu
+from (values
+  ('000990001', 'period', interval '20 days', true, null::int, 0),
+  ('000990002', 'class_pack', interval '20 days', true, 10, 3),
+  ('000990003', 'period', interval '20 days', false, null, 0),
+  ('000990005', 'period', interval '20 days', true, null, 0),
+  ('000990006', 'period', interval '-3 days', true, null, 0),
+  ('000990007', 'class_pack', interval '20 days', true, 5, 5)
+) v(doc, k, d, a, ct, cu)
+join public.members m on m.document_id = v.doc;
+-- El atleta vinculado (perfil "Atleta") con una cédula conocida.
+update public.members set document_id = '000990008'
+where profile_id = '44444444-4444-4444-4444-444444444444';
+
+insert into zz_tests.ctx values
+  ('m_activo', (select id::text from public.members where document_id = '000990001'));
+
+-- =====================================================================
+-- PERMISOS DE ANON (sin token, solo la clave pública)
+-- =====================================================================
+insert into zz_tests.results (name, ok, detail)
+select 'anon: solo ejecuta las 3 kiosk_*',
+  has_function_privilege('anon', 'public.kiosk_pair(text)', 'execute')
+  and has_function_privilege('anon', 'public.kiosk_membership_lookup(text,text)', 'execute')
+  and has_function_privilege('anon', 'public.kiosk_submit_pqrs(text,uuid,text,text,text,timestamptz)', 'execute')
+  and not has_function_privilege('anon', 'public.create_kiosk_pairing(text)', 'execute')
+  and not has_function_privilege('anon', 'public.revoke_kiosk_device(uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.set_pqrs_status(uuid,boolean)', 'execute')
+  and not has_function_privilege('authenticated', 'private.kiosk_device(text)', 'execute'),
+  null;
+insert into zz_tests.results (name, ok, detail)
+select 'anon: sin privilegios en las tablas nuevas',
+  not has_table_privilege('anon', 'public.kiosk_devices', 'select,insert,update,delete')
+  and not has_table_privilege('anon', 'public.kiosk_lookups', 'select,insert,update,delete')
+  and not has_table_privilege('anon', 'public.pqrs', 'select,insert,update,delete')
+  and not has_table_privilege('authenticated', 'public.pqrs', 'insert,update,delete')
+  and not has_table_privilege('authenticated', 'public.kiosk_lookups', 'select')
+  and not has_column_privilege('authenticated', 'public.kiosk_devices', 'token_hash', 'select')
+  and not has_column_privilege('authenticated', 'public.kiosk_devices', 'pair_code_hash', 'select'),
+  null;
+insert into zz_tests.results (name, ok, detail)
+select 'kiosk_lookups no guarda la cédula',
+  array_agg(column_name::text order by column_name) = array['at', 'device_id', 'found'],
+  string_agg(column_name::text, ',')
+from information_schema.columns where table_schema = 'public' and table_name = 'kiosk_lookups';
+insert into zz_tests.results (name, ok, detail)
+select 'ninguna tabla nueva en Realtime', count(*) = 0, count(*)::text
+from pg_publication_tables
+where pubname = 'supabase_realtime' and tablename in ('kiosk_devices', 'kiosk_lookups', 'pqrs');
+
+-- =====================================================================
+-- VINCULACIÓN
+-- =====================================================================
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}', true);
+set local role authenticated;
+do $$ begin
+  perform public.create_kiosk_pairing('Tablet coach');
+  insert into zz_tests.results (name, ok) values ('vincular: el coach no puede', false);
+exception when sqlstate '42501' then
+  insert into zz_tests.results (name, ok) values ('vincular: el coach no puede', true);
+end $$;
+reset role;
+
+select set_config('request.jwt.claims', '{"sub":"77777777-7777-7777-7777-777777777777","role":"authenticated"}', true);
+set local role authenticated;
+do $$
+declare v jsonb;
+begin
+  v := public.create_kiosk_pairing('  Tablet del box  ');
+  insert into zz_tests.ctx values ('code', v->>'code'), ('dev', v->>'device_id');
+  insert into zz_tests.results (name, ok, detail) values ('vincular: el socio saca un código de 8 dígitos',
+    (v->>'code') ~ '^[0-9]{8}$' and (v->>'expires_at')::timestamptz > now() + interval '9 minutes', v->>'expires_at');
+  v := public.create_kiosk_pairing('Vence');
+  insert into zz_tests.ctx values ('code_vence', v->>'code'), ('dev_vence', v->>'device_id');
+  begin
+    perform public.create_kiosk_pairing('');
+    insert into zz_tests.results (name, ok) values ('vincular: sin nombre → 22023', false);
+  exception when sqlstate '22023' then
+    insert into zz_tests.results (name, ok) values ('vincular: sin nombre → 22023', true);
+  end;
+end $$;
+insert into zz_tests.results (name, ok, detail)
+select 'socio ve sus tablets sin los hashes', count(*) >= 2 and bool_or(name = 'Tablet del box'), count(*)::text
+from public.kiosk_devices;
+do $$ begin
+  perform token_hash from public.kiosk_devices limit 1;
+  insert into zz_tests.results (name, ok) values ('socio no puede leer token_hash', false);
+exception when sqlstate '42501' then
+  insert into zz_tests.results (name, ok) values ('socio no puede leer token_hash', true);
+end $$;
+reset role;
+
+update public.kiosk_devices set pair_expires_at = now() - interval '1 second'
+where id = (select val::uuid from zz_tests.ctx where key = 'dev_vence');
+
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  v_code text := (select val from zz_tests.ctx where key = 'code');
+  v_malo text := lpad(((v_code::bigint + 1) % 100000000)::text, 8, '0');
+  v jsonb;
+  v_todos_invalid boolean := true;
+begin
+  v := public.kiosk_pair((select val from zz_tests.ctx where key = 'code_vence'));
+  insert into zz_tests.results (name, ok, detail) values ('vincular: código vencido → invalid', v->>'result' = 'invalid', v::text);
+  -- 1 errado (el vencido) + 9 más = 10 → espera de 15 min para todos.
+  for i in 1..9 loop
+    v := public.kiosk_pair(v_malo);
+    v_todos_invalid := v_todos_invalid and v->>'result' = 'invalid';
+  end loop;
+  insert into zz_tests.results (name, ok) values ('vincular: códigos errados → invalid', v_todos_invalid);
+  v := public.kiosk_pair(v_code);
+  insert into zz_tests.results (name, ok, detail) values ('vincular: 10 errados → espera aunque llegue el bueno',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 890 and 900, v::text);
+end $$;
+reset role;
+
+insert into zz_tests.results (name, ok, detail)
+select 'vincular: la espera no anula el código del socio', pair_code_hash is not null, null
+from public.kiosk_devices where id = (select val::uuid from zz_tests.ctx where key = 'dev');
+update private.kiosk_pair_guard set locked_until = null, failures = 0, window_start = null;
+
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare v jsonb;
+begin
+  v := public.kiosk_pair(' 1234 ');
+  insert into zz_tests.results (name, ok, detail) values ('vincular: código corto → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_pair((select val from zz_tests.ctx where key = 'code'));
+  insert into zz_tests.ctx values ('token', v->>'token');
+  insert into zz_tests.results (name, ok, detail) values ('vincular: el código bueno da el token',
+    v->>'result' = 'paired' and (v->>'token') ~ '^[A-Za-z0-9_-]{43}$' and v->>'device_name' = 'Tablet del box', v->>'result');
+  v := public.kiosk_pair((select val from zz_tests.ctx where key = 'code'));
+  insert into zz_tests.results (name, ok, detail) values ('vincular: el código no sirve dos veces', v->>'result' = 'invalid', v::text);
+end $$;
+reset role;
+
+insert into zz_tests.results (name, ok, detail)
+select 'vincular: solo se guarda el hash del token',
+  token_hash = extensions.digest(convert_to((select val from zz_tests.ctx where key = 'token'), 'UTF8'), 'sha256')
+  and pair_code_hash is null and paired_at is not null, null
+from public.kiosk_devices where id = (select val::uuid from zz_tests.ctx where key = 'dev');
+update private.kiosk_pair_guard set locked_until = null, failures = 0, window_start = null;
+
+-- =====================================================================
+-- CONSULTA DE MEMBRESÍA (como la tablet: anon + token)
+-- =====================================================================
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  t text := (select val from zz_tests.ctx where key = 'token');
+  v jsonb;
+begin
+  v := public.kiosk_membership_lookup(t, '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: al día, solo las 5 llaves permitidas',
+    (select array_agg(k order by k) from jsonb_object_keys(v) k) = array['classes_left', 'days_left', 'first_name', 'result', 'status']
+    and v->>'result' = 'found' and v->>'status' = 'active' and v->>'first_name' = 'Juan'
+    and (v->>'days_left')::int between 19 and 20 and v->'classes_left' = 'null'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(t, ' 000.990.002 ');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: tiquetera → clases restantes y sin días',
+    v->>'status' = 'active' and (v->>'classes_left')::int = 7 and v->'days_left' = 'null'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(t, '000990003');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: bloqueado → reception sin números',
+    v->>'status' = 'reception' and v->'days_left' = 'null'::jsonb and v->'classes_left' = 'null'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(t, '000990004');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: sin membresía → reception', v->>'status' = 'reception', v::text);
+  v := public.kiosk_membership_lookup(t, '000990005');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: inactivo → reception con primer nombre',
+    v->>'status' = 'reception' and v->>'first_name' = 'Inactivo', v::text);
+  v := public.kiosk_membership_lookup(t, '000990006');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: vencido → overdue sin días',
+    v->>'status' = 'overdue' and v->'days_left' = 'null'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(t, '000990007');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: tiquetera agotada → no_classes con 0',
+    v->>'status' = 'no_classes' and (v->>'classes_left')::int = 0, v::text);
+  v := public.kiosk_membership_lookup(t, '000990008');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: vinculado → nombre del perfil',
+    v->>'first_name' = 'Atleta', v::text);
+end $$;
+reset role;
+
+delete from public.kiosk_lookups;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  t text := (select val from zz_tests.ctx where key = 'token');
+  v jsonb;
+begin
+  v := public.kiosk_membership_lookup(t, '000999999');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: no registrada → solo not_found', v = '{"result":"not_found"}'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(t, '12');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: cédula corta → not_found', v->>'result' = 'not_found', v::text);
+  v := public.kiosk_membership_lookup('token-falso-token-falso-token-falso', '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: token falso → unauthorized', v = '{"result":"unauthorized"}'::jsonb, v::text);
+  v := public.kiosk_membership_lookup(null, '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('consulta: sin token → unauthorized', v->>'result' = 'unauthorized', v::text);
+  begin
+    perform count(*) from public.kiosk_lookups;
+    insert into zz_tests.results (name, ok) values ('anon no lee kiosk_lookups', false);
+  exception when sqlstate '42501' then
+    insert into zz_tests.results (name, ok) values ('anon no lee kiosk_lookups', true);
+  end;
+  begin
+    perform count(*) from public.pqrs;
+    insert into zz_tests.results (name, ok) values ('anon no lee pqrs', false);
+  exception when sqlstate '42501' then
+    insert into zz_tests.results (name, ok) values ('anon no lee pqrs', true);
+  end;
+end $$;
+insert into zz_tests.results (name, ok, detail)
+select 'anon no ve miembros ni membresías',
+  (select count(*) from public.members) = 0 and (select count(*) from public.membership_status) = 0, null;
+reset role;
+
+insert into zz_tests.results (name, ok, detail)
+select 'consulta: se registran 2 no encontradas (las de token falso no)', count(*) = 2 and bool_and(not found), count(*)::text
+from public.kiosk_lookups;
+
+-- Topes (ventana deslizante, filas fechadas a mano)
+delete from public.kiosk_lookups;
+insert into public.kiosk_lookups (device_id, at, found)
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '20 seconds', true
+from generate_series(1, 10);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare v jsonb;
+begin
+  v := public.kiosk_membership_lookup((select val from zz_tests.ctx where key = 'token'), '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('tope: la 11.ª en un minuto → rate_limited (~40 s)',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 39 and 41, v::text);
+end $$;
+reset role;
+insert into zz_tests.results (name, ok, detail)
+select 'tope: la rechazada no se registra', count(*) = 10, count(*)::text from public.kiosk_lookups;
+
+delete from public.kiosk_lookups;
+insert into public.kiosk_lookups (device_id, at, found)
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '30 minutes', false
+from generate_series(1, 20);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare v jsonb;
+begin
+  v := public.kiosk_membership_lookup((select val from zz_tests.ctx where key = 'token'), '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('tope: 20 no encontradas en una hora → rate_limited (~30 min)',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 1795 and 1805, v::text);
+end $$;
+reset role;
+
+delete from public.kiosk_lookups;
+insert into public.kiosk_lookups (device_id, at, found)
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '2 hours', true
+from generate_series(1, 300);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare v jsonb;
+begin
+  v := public.kiosk_membership_lookup((select val from zz_tests.ctx where key = 'token'), '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('tope: 300 en el día → rate_limited (~22 h)',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 79100 and 79300, v::text);
+end $$;
+reset role;
+delete from public.kiosk_lookups;
+
+-- =====================================================================
+-- PQRS
+-- =====================================================================
+insert into zz_tests.ctx values
+  ('q1', gen_random_uuid()::text), ('q2', gen_random_uuid()::text), ('q3', gen_random_uuid()::text),
+  ('q4', gen_random_uuid()::text), ('q5', gen_random_uuid()::text);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  t text := (select val from zz_tests.ctx where key = 'token');
+  q1 uuid := (select val::uuid from zz_tests.ctx where key = 'q1');
+  v jsonb;
+begin
+  v := public.kiosk_submit_pqrs(t, q1, 'Queja', 'Las pesas quedan tiradas en el piso', null, now() - interval '2 hours');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: anónima se guarda', v = '{"result":"saved"}'::jsonb, v::text);
+  v := public.kiosk_submit_pqrs(t, q1, 'queja', 'Las pesas quedan tiradas en el piso');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: el mismo id otra vez → duplicate', v->>'result' = 'duplicate', v::text);
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q2'), 'sugerencia',
+    'Más clases los sábados por favor', ' 000990001 ');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: con cédula de miembro → saved (sin decir si existe)', v = '{"result":"saved"}'::jsonb, v::text);
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q3'), 'peticion',
+    E'Hola\x07 quiero\r\nun casillero', '000997777', now() + interval '1 day');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: con cédula desconocida → saved', v = '{"result":"saved"}'::jsonb, v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'otro', 'Un mensaje suficientemente largo');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: tipo malo → invalid', v->>'result' = 'invalid' and v ? 'message', v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', '   corto   ');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: mensaje corto → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat('x', 1001));
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: mensaje de 1001 → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', 'Un mensaje suficientemente largo', '12');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: cédula mal formada → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_submit_pqrs(t, null, 'queja', 'Un mensaje suficientemente largo');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: sin id → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_submit_pqrs('token-falso-token-falso-token-falso', gen_random_uuid(), 'queja', 'Un mensaje suficientemente largo');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: token falso → unauthorized', v->>'result' = 'unauthorized', v::text);
+end $$;
+reset role;
+
+insert into zz_tests.results (name, ok, detail)
+select 'pqrs: anónima sin miembro ni cédula (S5)', member_id is null and document_id is null and is_anonymous
+  and created_on_device = now() - interval '2 hours', null
+from public.pqrs where id = (select val::uuid from zz_tests.ctx where key = 'q1');
+insert into zz_tests.results (name, ok, detail)
+select 'pqrs: con cédula de miembro guarda el miembro, no la cédula',
+  member_id = (select val::uuid from zz_tests.ctx where key = 'm_activo') and document_id is null and not is_anonymous, null
+from public.pqrs where id = (select val::uuid from zz_tests.ctx where key = 'q2');
+insert into zz_tests.results (name, ok, detail)
+select 'pqrs: cédula desconocida se guarda; sin caracteres de control; fecha futura → ahora',
+  member_id is null and document_id = '000997777' and message = E'Hola quiero\nun casillero' and created_on_device = now(),
+  message
+from public.pqrs where id = (select val::uuid from zz_tests.ctx where key = 'q3');
+insert into zz_tests.results (name, ok, detail)
+select 'pqrs: 3 guardadas, ninguna repetida', count(*) = 3, count(*)::text from public.pqrs
+where device_id = (select val::uuid from zz_tests.ctx where key = 'dev');
+insert into zz_tests.results (name, ok, detail)
+select 'pqrs: aviso al coach sin el texto del mensaje',
+  count(*) = 3 and bool_and(link = '/manage/pqrs' and body not ilike '%pesas%' and body not ilike '%casillero%'),
+  string_agg(body, ' | ')
+from public.notifications
+where recipient_id = '33333333-3333-3333-3333-333333333333' and type = 'pqrs_received';
+
+-- Tope de PQRS: 27 más hace 10 min → 30 en la hora.
+insert into public.pqrs (id, device_id, kind, message, created_on_device, received_at)
+select gen_random_uuid(), (select val::uuid from zz_tests.ctx where key = 'dev'), 'sugerencia', 'Mensaje de relleno',
+       now(), now() - interval '10 minutes'
+from generate_series(1, 27);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  t text := (select val from zz_tests.ctx where key = 'token');
+  v jsonb;
+begin
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q4'), 'queja', 'Un mensaje suficientemente largo');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: la 31.ª en la hora → rate_limited',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 3000 and 3001, v::text);
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q1'), 'queja', 'Las pesas quedan tiradas en el piso');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: reintento de una guardada con el tope lleno → duplicate (R6)',
+    v->>'result' = 'duplicate', v::text);
+end $$;
+reset role;
+delete from public.pqrs where message = 'Mensaje de relleno';
+
+-- =====================================================================
+-- STAFF
+-- =====================================================================
+select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-4444-444444444444","role":"authenticated"}', true);
+set local role authenticated;
+insert into zz_tests.results (name, ok, detail)
+select 'atleta no ve PQRS ni tablets',
+  (select count(*) from public.pqrs) = 0 and (select count(*) from public.kiosk_devices) = 0, null;
+do $$ begin
+  perform public.set_pqrs_status((select val::uuid from zz_tests.ctx where key = 'q1'), true);
+  insert into zz_tests.results (name, ok) values ('atleta no marca PQRS', false);
+exception when sqlstate '42501' then
+  insert into zz_tests.results (name, ok) values ('atleta no marca PQRS', true);
+end $$;
+reset role;
+
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}', true);
+set local role authenticated;
+insert into zz_tests.results (name, ok, detail)
+select 'coach ve las PQRS (con el nombre del miembro) y no las tablets',
+  (select count(*) from public.pqrs where device_id = (select val::uuid from zz_tests.ctx where key = 'dev')) = 3
+  and (select m.full_name from public.pqrs q join public.members m on m.id = q.member_id
+       where q.id = (select val::uuid from zz_tests.ctx where key = 'q2')) = 'JUAN ZZTEST PEREZ'
+  and (select count(*) from public.kiosk_devices) = 0, null;
+do $$
+declare v public.pqrs;
+begin
+  v := public.set_pqrs_status((select val::uuid from zz_tests.ctx where key = 'q1'), true);
+  insert into zz_tests.results (name, ok, detail) values ('coach marca atendida',
+    v.status = 'attended' and v.attended_by = '33333333-3333-3333-3333-333333333333' and v.attended_at is not null, v.status);
+  v := public.set_pqrs_status((select val::uuid from zz_tests.ctx where key = 'q1'), false);
+  insert into zz_tests.results (name, ok, detail) values ('coach la vuelve a nueva',
+    v.status = 'new' and v.attended_by is null and v.attended_at is null, v.status);
+  begin
+    update public.pqrs set status = 'attended' where id = (select val::uuid from zz_tests.ctx where key = 'q1');
+    insert into zz_tests.results (name, ok) values ('coach no edita PQRS a mano', false);
+  exception when sqlstate '42501' then
+    insert into zz_tests.results (name, ok) values ('coach no edita PQRS a mano', true);
+  end;
+  begin
+    perform public.revoke_kiosk_device((select val::uuid from zz_tests.ctx where key = 'dev'));
+    insert into zz_tests.results (name, ok) values ('coach no revoca tablets', false);
+  exception when sqlstate '42501' then
+    insert into zz_tests.results (name, ok) values ('coach no revoca tablets', true);
+  end;
+end $$;
+reset role;
+
+-- =====================================================================
+-- REVOCAR (S4)
+-- =====================================================================
+select set_config('request.jwt.claims', '{"sub":"77777777-7777-7777-7777-777777777777","role":"authenticated"}', true);
+set local role authenticated;
+do $$ begin
+  perform public.revoke_kiosk_device((select val::uuid from zz_tests.ctx where key = 'dev'));
+  insert into zz_tests.results (name, ok) values ('socio revoca la tablet', true);
+  begin
+    perform public.revoke_kiosk_device((select val::uuid from zz_tests.ctx where key = 'dev'));
+    insert into zz_tests.results (name, ok) values ('revocar dos veces → P0002', false);
+  exception when sqlstate 'P0002' then
+    insert into zz_tests.results (name, ok) values ('revocar dos veces → P0002', true);
+  end;
+end $$;
+reset role;
+
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare
+  t text := (select val from zz_tests.ctx where key = 'token');
+  v jsonb;
+begin
+  v := public.kiosk_membership_lookup(t, '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('revocada: la consulta → unauthorized', v->>'result' = 'unauthorized', v::text);
+  v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q5'), 'queja', 'Un mensaje suficientemente largo');
+  insert into zz_tests.results (name, ok, detail) values ('revocada: la PQRS → unauthorized', v->>'result' = 'unauthorized', v::text);
+end $$;
+reset role;
+
+-- =====================================================================
+-- AVISOS Y LIMPIEZA
+-- =====================================================================
+do $$ begin
+  insert into public.notifications (recipient_id, type, title, body)
+  values ('44444444-4444-4444-4444-444444444444', 'payment_reviewed', 'x', 'x'),
+         ('44444444-4444-4444-4444-444444444444', 'like', 'x', 'x');
+  insert into zz_tests.results (name, ok) values ('los tipos de aviso anteriores siguen valiendo', true);
+exception when check_violation then
+  insert into zz_tests.results (name, ok) values ('los tipos de aviso anteriores siguen valiendo', false);
+end $$;
+
+insert into public.kiosk_lookups (device_id, at, found)
+values ((select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '3 days', true),
+       ((select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '1 hour', true);
+update public.kiosk_devices set pair_expires_at = now() - interval '2 days'
+where id = (select val::uuid from zz_tests.ctx where key = 'dev_vence');
+select private.job_kiosk_cleanup();
+insert into zz_tests.results (name, ok, detail)
+select 'limpieza: borra consultas viejas y vinculaciones sin usar',
+  (select count(*) from public.kiosk_lookups) = 1
+  and not exists (select 1 from public.kiosk_devices where id = (select val::uuid from zz_tests.ctx where key = 'dev_vence'))
+  and exists (select 1 from public.kiosk_devices where id = (select val::uuid from zz_tests.ctx where key = 'dev')), null;
+insert into zz_tests.results (name, ok, detail)
+select 'cron de limpieza programado', count(*) = 1, null from cron.job where jobname = 'rokbox-kiosk-cleanup';
+
+-- =====================================================================
+-- RESULTADO
+-- =====================================================================
+select n, ok, name, detail from zz_tests.results
+union all
+select 999, bool_and(ok), 'RESUMEN: ' || count(*) filter (where ok) || '/' || count(*) || ' ok', null
+from zz_tests.results
+order by 1;
+
+rollback;

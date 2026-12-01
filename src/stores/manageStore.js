@@ -371,11 +371,17 @@ const useManageStore = create((set, get) => ({
 
   // Resumen del inicio de Gestión.
   fetchOverview: async ({ isPartner }) => {
-    const [members, debts, pending, bridge] = await Promise.all([
+    const [members, debts, pending, bridge, pqrsNew] = await Promise.all([
       get().fetchMembers(),
       query(supabase.from('debt_summary').select('balance').in('status', ['pending', 'partial'])),
       get().fetchPending({ isPartner }),
       query(supabase.from('bridge_status').select('*').limit(1)),
+      // PQRS nuevas desde la tablet del box (D53).
+      supabase.from('pqrs').select('id', { count: 'exact', head: true }).eq('status', 'new')
+        .then(({ count, error }) => {
+          if (error) throw new Error(error.message);
+          return count || 0;
+        }),
     ]);
     const count = (status) => members.filter((m) => m.is_active && m.status === status).length;
     return {
@@ -387,6 +393,7 @@ const useManageStore = create((set, get) => ({
       debtorsCount: debts.length,
       pendingCount: pending.renewals.length + pending.links.length + pending.failed.length + pending.reports.length,
       bridge: bridge[0] || null,
+      pqrsNew,
     };
   },
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import {
   Users2, Tag, Package, FolderTree, ShieldCheck, Wifi, History, ChevronRight, Plus, Trash2, Mail, MessageCircle,
-  AlertTriangle, Landmark, QrCode, Upload,
+  AlertTriangle, Landmark, QrCode, Upload, Tablet,
 } from 'lucide-react';
 import useManageStore from '../../stores/manageStore';
 import useAuthStore from '../../stores/authStore';
@@ -18,6 +18,7 @@ import {
   DEFAULT_MEMBERSHIP_TEMPLATE, MEMBERSHIP_PLACEHOLDERS, buildMembershipReminder, whatsappPhone,
 } from '../../utils/whatsapp';
 import usePaymentStore, { paymentQrUrl } from '../../stores/paymentStore';
+import useKioskStore from '../../stores/kioskStore';
 import { shrinkImage } from '../../utils/images';
 
 const SECTIONS = [
@@ -29,6 +30,7 @@ const SECTIONS = [
   { key: 'payments', label: 'Medios de pago', icon: Landmark },
   { key: 'whatsapp', label: 'Mensajes de WhatsApp', icon: MessageCircle },
   { key: 'bridge', label: 'Conexión con HikCentral', icon: Wifi },
+  { key: 'kiosk', label: 'Tablet del box', icon: Tablet },
   { key: 'audit', label: 'Auditoría', icon: History },
 ];
 
@@ -1017,6 +1019,172 @@ function PaymentsSection() {
 }
 
 // ---------------------------------------------------------------------
+// Tablet del box (RöK BoX Kiosco, D53): vincular con un código de 8 números y quitar el acceso
+// ---------------------------------------------------------------------
+function useNow(active) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  return now;
+}
+
+// El reloj del teléfono puede ir unos segundos detrás del servidor: nunca más de 10:00.
+const mmss = (ms) => {
+  const s = Math.min(600, Math.max(0, Math.ceil(ms / 1000)));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function deviceState(d, now) {
+  if (d.revoked_at) return ['Sin acceso', 'bg-white/5 text-gray-400 border-white/10'];
+  if (d.paired_at) return ['Vinculada', 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'];
+  if (d.pair_expires_at && new Date(d.pair_expires_at).getTime() > now) {
+    return ['Esperando código', 'bg-amber-500/15 text-amber-400 border-amber-500/30'];
+  }
+  return ['Código vencido', 'bg-white/5 text-gray-400 border-white/10'];
+}
+
+function PairSheet({ open, onClose }) {
+  const createPairing = useKioskStore((state) => state.createPairing);
+  const [name, setName] = useState('Tablet del box');
+  const [pairing, setPairing] = useState(null);
+  const { run, busy, error } = useAction();
+  const now = useNow(Boolean(pairing));
+
+  useEffect(() => {
+    if (open) {
+      setName('Tablet del box');
+      setPairing(null);
+    }
+  }, [open]);
+
+  const left = pairing ? new Date(pairing.expires_at).getTime() - now : 0;
+  const code = pairing?.code || '';
+
+  return (
+    <Sheet
+      open={open}
+      title="Vincular tablet"
+      onClose={onClose}
+      footer={pairing ? (
+        <Button className="w-full" onClick={onClose}>Listo</Button>
+      ) : (
+        <Button
+          className="w-full"
+          disabled={busy || !name.trim()}
+          onClick={() => run(async () => setPairing(await createPairing(name.trim())))}
+        >
+          {busy ? 'Generando...' : 'Generar código'}
+        </Button>
+      )}
+    >
+      {!pairing ? (
+        <>
+          <Field label="Nombre" hint="Para reconocerla en esta lista.">
+            <TextInput maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <p className="text-xs text-gray-400">
+            Sale un código de 8 números que dura 10 minutos y sirve una sola vez. Se escribe en el modo administrador
+            de la tablet.
+          </p>
+        </>
+      ) : left > 0 ? (
+        <>
+          <p className="text-xs text-gray-400">Escribe este código en el modo administrador de la tablet:</p>
+          <div className="py-4 rounded-2xl bg-[#0A0A0C] border border-white/10 text-center">
+            <span className="text-4xl font-black tracking-[0.2em] text-[#FFC815] tabular-nums select-all">
+              {code.slice(0, 4)} {code.slice(4)}
+            </span>
+          </div>
+          <p className="text-xs text-gray-400 text-center">Vence en {mmss(left)}. No lo compartas.</p>
+        </>
+      ) : (
+        <p className="text-xs text-amber-300">El código venció. Cierra y genera otro.</p>
+      )}
+      <ErrorBox error={error} />
+    </Sheet>
+  );
+}
+
+function KioskSection() {
+  const { fetchDevices, revokeDevice } = useKioskStore();
+  const [devices, setDevices] = useState(null);
+  const [pairOpen, setPairOpen] = useState(false);
+  const load = useAction();
+  const action = useAction();
+  const now = useNow(true);
+
+  const refresh = useCallback(async () => setDevices(await fetchDevices()), [fetchDevices]);
+  const loadRun = load.run;
+  useEffect(() => {
+    loadRun(refresh);
+  }, [loadRun, refresh]);
+
+  const onRevoke = (d) => {
+    const msg = d.paired_at
+      ? `¿Quitarle el acceso a "${d.name}"? Dejará de consultar membresías y de enviar PQRS hasta que la vincules otra vez.`
+      : `¿Anular el código de "${d.name}"?`;
+    if (!window.confirm(msg)) return;
+    action.run(async () => {
+      await revokeDevice(d.id);
+      await refresh();
+    });
+  };
+
+  return (
+    <>
+      <p className="text-xs text-gray-400">
+        La tablet del box consulta membresías por cédula (solo primer nombre, estado y días o clases) y envía las PQRS.
+        Con su acceso no se puede leer nada más. Si se pierde o la cambian, quítale el acceso aquí.
+      </p>
+      <Button onClick={() => setPairOpen(true)}>
+        <Plus className="w-4 h-4" /> Vincular tablet
+      </Button>
+      <ErrorBox error={load.error || action.error} />
+      {!devices ? (
+        load.error ? null : <Loading />
+      ) : devices.length === 0 ? (
+        <Empty title="Sin tablets vinculadas" />
+      ) : (
+        devices.map((d) => {
+          const [label, cls] = deviceState(d, now);
+          const pending = label === 'Esperando código';
+          const canRevoke = !d.revoked_at && (d.paired_at || pending);
+          return (
+            <Card key={d.id} className="py-3 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-black text-white truncate">{d.name}</span>
+                <Badge className={cls}>{label}</Badge>
+              </div>
+              <span className="text-[10px] text-gray-400">
+                {d.paired_at ? `Vinculada el ${formatDateTime(d.paired_at)}` : `Creada el ${formatDateTime(d.created_at)}`}
+                {d.last_seen_at && !d.revoked_at && ` · última conexión ${timeAgo(d.last_seen_at)}`}
+                {d.revoked_at && ` · sin acceso desde el ${formatDateTime(d.revoked_at)}`}
+                {pending && ` · el código vence en ${mmss(new Date(d.pair_expires_at).getTime() - now)}`}
+              </span>
+              {canRevoke && (
+                <Button variant="danger" disabled={action.busy} onClick={() => onRevoke(d)}>
+                  <Trash2 className="w-3.5 h-3.5" /> {d.paired_at ? 'Quitar acceso' : 'Anular código'}
+                </Button>
+              )}
+            </Card>
+          );
+        })
+      )}
+      <PairSheet
+        open={pairOpen}
+        onClose={() => {
+          setPairOpen(false);
+          loadRun(refresh);
+        }}
+      />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------
 // Auditoría
 // ---------------------------------------------------------------------
 const TABLE_LABELS = {
@@ -1107,6 +1275,7 @@ const SECTION_COMPONENTS = {
   payments: PaymentsSection,
   whatsapp: WhatsAppSection,
   bridge: BridgeSection,
+  kiosk: KioskSection,
   audit: AuditSection,
 };
 

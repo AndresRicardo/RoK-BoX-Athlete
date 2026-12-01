@@ -43,6 +43,7 @@ const GROUPS = [
     types: [
       ['link_request', 'Solicitudes de vínculo por aprobar'],
       ['payment_reported', 'Pagos reportados por atletas'],
+      ['pqrs_received', 'PQRS desde la tablet del box'],
       ['renewal_pending', 'Renovaciones en HikCentral sin pago', true],
       ['access_command_failed', 'Cambios que no llegaron a HikCentral', true],
       ['bridge_offline', 'PC del box sin conexión', true],
