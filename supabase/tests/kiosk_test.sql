@@ -306,7 +306,7 @@ select 'tope: la rechazada no se registra', count(*) = 10, count(*)::text from p
 
 delete from public.kiosk_lookups;
 insert into public.kiosk_lookups (device_id, at, found)
-select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '30 minutes', false
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '5 minutes', false
 from generate_series(1, 20);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
@@ -325,18 +325,37 @@ begin
 end $$;
 reset role;
 
+-- El modo lento se pasa solo: 20 no encontradas de hace 20 min ya no frenan (red team ABU10-3).
 delete from public.kiosk_lookups;
 insert into public.kiosk_lookups (device_id, at, found)
-select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '2 hours', true
-from generate_series(1, 1000);
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '20 minutes', false
+from generate_series(1, 20);
+insert into public.kiosk_lookups (device_id, at, found)
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '10 seconds', true
+from generate_series(1, 3);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
 do $$
 declare v jsonb;
 begin
   v := public.kiosk_membership_lookup((select val from zz_tests.ctx where key = 'token'), '000990001');
-  insert into zz_tests.results (name, ok, detail) values ('tope: 1000 en el día → rate_limited (~22 h)',
-    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 79100 and 79300, v::text);
+  insert into zz_tests.results (name, ok, detail) values ('tope: el modo lento se pasa a los 15 min',
+    v->>'result' = 'found', v::text);
+end $$;
+reset role;
+
+delete from public.kiosk_lookups;
+insert into public.kiosk_lookups (device_id, at, found)
+select (select val::uuid from zz_tests.ctx where key = 'dev'), now() - interval '30 minutes', true
+from generate_series(1, 200);
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+set local role anon;
+do $$
+declare v jsonb;
+begin
+  v := public.kiosk_membership_lookup((select val from zz_tests.ctx where key = 'token'), '000990001');
+  insert into zz_tests.results (name, ok, detail) values ('tope: 200 en la hora → rate_limited (~30 min, no un día)',
+    v->>'result' = 'rate_limited' and (v->>'retry_seconds')::int between 1795 and 1805, v::text);
 end $$;
 reset role;
 delete from public.kiosk_lookups;

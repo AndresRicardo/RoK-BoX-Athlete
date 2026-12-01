@@ -365,9 +365,10 @@ end;
 $$;
 
 -- Cédula → primer nombre, estado y días/clases (S1, S3, R1, R1b). Topes por tablet en ventana deslizante:
--- 10 por minuto y 1000 por día. Con 20 no encontradas en la última hora pasa a "modo lento": máx. 2 por minuto (no
--- se bloquea: un atleta que digita cédulas falsas no deja al box sin consulta; red team ABU9-1). La tablet ya
--- frena a 5 por minuto (CA1.5). Las rechazadas por tope no se registran.
+-- 10 por minuto y 200 por hora (antes 1000 por día: dejaba al box ~22 h sin consulta, red team ABU10-2). Con 20 no
+-- encontradas en los últimos 15 min pasa a "modo lento": máx. 2 por minuto. No se bloquea (un atleta que digita
+-- cédulas falsas no deja al box sin consulta; ABU9-1), sí se frena, y se recupera solo a los 15 min (ABU10-3). La
+-- tablet ya frena a 5 por minuto (CA1.5). Las rechazadas por tope no se registran.
 create or replace function public.kiosk_membership_lookup(p_token text, p_document text)
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -390,7 +391,7 @@ begin
   end if;
 
   select count(*) into v_misses from public.kiosk_lookups l
-  where l.device_id = v_dev and not l.found and l.at > now() - interval '1 hour';
+  where l.device_id = v_dev and not l.found and l.at > now() - interval '15 minutes';
   -- Por minuto: 10, o 2 en modo lento. retry = cuando salga de la ventana la que deja pasar a la siguiente.
   v_cap := case when v_misses >= 20 then 2 else 10 end;
   select count(*), min(at) into v_count, v_oldest from (
@@ -402,9 +403,9 @@ begin
     v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 minute'));
   end if;
   select count(*), min(at) into v_count, v_oldest from public.kiosk_lookups
-  where device_id = v_dev and at > now() - interval '1 day';
-  if v_count >= 1000 then
-    v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 day'));
+  where device_id = v_dev and at > now() - interval '1 hour';
+  if v_count >= 200 then
+    v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 hour'));
   end if;
   if v_retry > 0 then
     return jsonb_build_object('result', 'rate_limited', 'retry_seconds', v_retry);
