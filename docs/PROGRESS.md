@@ -86,6 +86,15 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 
 ## Bitácora
 
+### 2026-12-01 (3) — Claude Code (tablet del box a producción, D53, por orden del dueño)
+- Tests en DEV antes de subir: `kiosk_test.sql` **86/86**, `management_test.sql` **175/175**; build OK.
+- Backup del día (schema, data y roles) fuera del repo, con el prechequeo y el poschequeo al lado. `db push` solo de
+  `0033` y `0034` (verificado con `--dry-run`), sin errores.
+- Poschequeo: filas de atletas iguales al prechequeo, 34 migraciones (última `0034`), 7 trabajos de cron activos
+  (nuevo `rokbox-kiosk-cleanup`), 2 secretos en Vault, últimas llamadas push en 200. CLI de vuelta en DEV.
+- `main` = `develop` → Vercel publica producción (Gestión → PQRS y Ajustes → Tablet del box).
+- **Pendiente:** vincular la tablet con un código de producción cuando el kiosco tenga su versión final (paso 13).
+
 ### 2026-12-01 (2) — Claude Code (tablet del box: paso 10 del kiosco)
 - La tablet ya consulta la membresía contra DEV (repo `rokbox-kiosco`, "Mi membresía" + "Conexión con Athlete").
 - Por el red team del paso 10, `0033` (aún solo en DEV) cambia el tope diario de 1000 por uno de **200 por hora**, y el "modo lento" se activa con 20 no encontradas en **15 min** (antes 1 h). `kiosk_test.sql` **84/84**.
