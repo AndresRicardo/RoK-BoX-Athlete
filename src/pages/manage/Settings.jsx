@@ -1060,21 +1060,32 @@ function PairSheet({ open, onClose }) {
     }
   }, [open]);
 
-  const left = pairing ? new Date(pairing.expires_at).getTime() - now : 0;
+  // La cuenta regresiva usa la hora del servidor: el reloj del celular puede estar corrido (red team CAO9-9).
+  const generate = () => run(async () => {
+    const p = await createPairing(name.trim());
+    setPairing({ ...p, offset: Date.now() - new Date(p.server_now).getTime() });
+  });
+  const left = pairing ? new Date(pairing.expires_at).getTime() + pairing.offset - now : 0;
   const code = pairing?.code || '';
+
+  // Cerrar con el código vigente lo pierde de vista (sigue sirviendo hasta que venza).
+  const close = () => {
+    if (pairing && left > 0 && !window.confirm('Si cierras, ya no podrás ver este código. ¿Ya lo escribiste en la tablet?')) return;
+    onClose();
+  };
 
   return (
     <Sheet
       open={open}
       title="Vincular tablet"
-      onClose={onClose}
+      onClose={close}
       footer={pairing ? (
         <Button className="w-full" onClick={onClose}>Listo</Button>
       ) : (
         <Button
           className="w-full"
           disabled={busy || !name.trim()}
-          onClick={() => run(async () => setPairing(await createPairing(name.trim())))}
+          onClick={generate}
         >
           {busy ? 'Generando...' : 'Generar código'}
         </Button>
@@ -1126,7 +1137,9 @@ function KioskSection() {
     const msg = d.paired_at
       ? `¿Quitarle el acceso a "${d.name}"? Dejará de consultar membresías y de enviar PQRS hasta que la vincules otra vez.`
       : `¿Anular el código de "${d.name}"?`;
-    if (!window.confirm(msg)) return;
+    // Un código vencido se quita sin preguntar: ya no sirve.
+    const expired = !d.paired_at && new Date(d.pair_expires_at).getTime() <= Date.now();
+    if (!expired && !window.confirm(msg)) return;
     action.run(async () => {
       await revokeDevice(d.id);
       await refresh();
@@ -1151,7 +1164,7 @@ function KioskSection() {
         devices.map((d) => {
           const [label, cls] = deviceState(d, now);
           const pending = label === 'Esperando código';
-          const canRevoke = !d.revoked_at && (d.paired_at || pending);
+          const canRevoke = !d.revoked_at;
           return (
             <Card key={d.id} className="py-3 flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -1166,7 +1179,7 @@ function KioskSection() {
               </span>
               {canRevoke && (
                 <Button variant="danger" disabled={action.busy} onClick={() => onRevoke(d)}>
-                  <Trash2 className="w-3.5 h-3.5" /> {d.paired_at ? 'Quitar acceso' : 'Anular código'}
+                  <Trash2 className="w-3.5 h-3.5" /> {d.paired_at ? 'Quitar acceso' : pending ? 'Anular código' : 'Quitar de la lista'}
                 </Button>
               )}
             </Card>

@@ -83,6 +83,7 @@ export default function NotificationsBell() {
         return <WifiOff className="w-4 h-4 text-red-400" />;
       case 'access_command_failed':
         return <AlertTriangle className="w-4 h-4 text-red-400" />;
+      case 'kiosk_paired':
       case 'pqrs_received':
         return <MessageSquareWarning className="w-4 h-4 text-[#FFC815]" />;
       case 'announcement':

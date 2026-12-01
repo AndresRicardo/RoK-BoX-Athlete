@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, RotateCcw, UserX, User, Tablet } from 'lucide-react';
+import { Check, RotateCcw, UserX, User, Tablet, AlertTriangle } from 'lucide-react';
 import useKioskStore, { PQRS_KINDS } from '../../stores/kioskStore';
 import {
   ManageHeader, Card, Badge, Button, ErrorBox, Empty, Loading, Segmented, useAction,
@@ -25,19 +25,25 @@ function Sender({ p }) {
       </span>
     );
   }
+  // La cédula la digita quien escribe: cualquiera puede poner la de otro (red team ABU9-2). Por eso "dice ser".
   return (
-    <span className="flex flex-col gap-0.5 min-w-0 flex-1 basis-44">
-      <span className="flex items-center gap-1.5 text-[11px] font-bold text-white min-w-0">
+    <span className="flex flex-col gap-1 min-w-0 flex-1 basis-44">
+      <span className="flex items-center gap-1.5 text-[11px] text-gray-400 min-w-0">
         <User className="w-3.5 h-3.5 shrink-0" />
+        <span className="shrink-0">Dice ser</span>
         {p.members ? (
-          <Link to={`/manage/members/${p.members.id}`} className="truncate underline decoration-white/20">
+          <Link to={`/manage/members/${p.members.id}`} className="font-bold text-white truncate underline decoration-white/20">
             {p.members.full_name}
           </Link>
+        ) : p.document_id ? (
+          <span className="font-bold text-white truncate">cédula {p.document_id} (no registrada)</span>
         ) : (
-          <span className="truncate">Cédula {p.document_id} (no registrada)</span>
+          <span className="font-bold text-white truncate">un miembro que ya no está en la app</span>
         )}
       </span>
-      <span className="text-[10px] text-gray-500">Cédula digitada en la tablet, no verificada</span>
+      <span className="flex items-center gap-1 text-[10px] font-bold text-amber-400">
+        <AlertTriangle className="w-3 h-3 shrink-0" /> Sin verificar: confírmalo con la persona antes de actuar
+      </span>
     </span>
   );
 }

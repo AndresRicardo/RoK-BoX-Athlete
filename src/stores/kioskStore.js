@@ -27,11 +27,15 @@ export const PQRS_KINDS = {
 const DEVICE_COLUMNS = 'id, name, created_at, paired_at, pair_expires_at, last_seen_at, revoked_at';
 
 const useKioskStore = create(() => ({
-  fetchPqrs: async () =>
-    query(
-      supabase.from('pqrs').select('*, members(id, full_name)')
-        .order('received_at', { ascending: false }).limit(300),
-    ),
+  // Todas las nuevas (para que el número coincida con el de Gestión) y las últimas 200 atendidas.
+  fetchPqrs: async () => {
+    const select = '*, members(id, full_name)';
+    const [fresh, attended] = await Promise.all([
+      query(supabase.from('pqrs').select(select).eq('status', 'new').order('received_at', { ascending: false }).limit(1000)),
+      query(supabase.from('pqrs').select(select).eq('status', 'attended').order('attended_at', { ascending: false }).limit(200)),
+    ]);
+    return [...fresh, ...attended];
+  },
 
   countNewPqrs: async () => {
     const { count, error } = await supabase.from('pqrs').select('id', { count: 'exact', head: true }).eq('status', 'new');

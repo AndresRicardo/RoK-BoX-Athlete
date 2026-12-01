@@ -10,6 +10,8 @@
 --   rate_limited (+ retry_seconds)                  → esperar y reintentar
 --   unauthorized                                    → token revocado o falso: vincular de nuevo en el admin
 --   invalid (+ message)                             → descartar, no reintentar
+-- Un HTTP 400 de PostgREST (id que no es UUID, fecha mal escrita, carácter nulo) también es "descartar": la tablet
+-- valida antes de enviar y manda siempre POST (la cédula nunca va en la URL).
 -- No modifica ninguna tabla anterior (salvo la lista de tipos de aviso).
 
 create extension if not exists pgcrypto with schema extensions;
@@ -50,8 +52,9 @@ create policy "kiosk_devices: socio lee"
 
 -- Escritura solo por RPC.
 
--- Intentos fallidos de vinculación (globales: el código se escribe sin token). 10 errados en 15 min → 15 min de
--- espera para todos. No anula el código del socio (si no, cualquiera con la clave anon lo podría anular).
+-- Intentos fallidos de vinculación (globales: el código se escribe sin token). 20 errados en 10 min → 2 min de
+-- espera para todos (menos que la vida del código, red team SEG9-1/CAO9-1). No anula el código del socio (si no,
+-- cualquiera con la clave anon lo podría anular). Adivinar: ≤ ~120 intentos por código de 10 min entre 10^8.
 create table private.kiosk_pair_guard (
   id           boolean primary key default true check (id),
   failures     int not null default 0,
@@ -60,6 +63,10 @@ create table private.kiosk_pair_guard (
 );
 insert into private.kiosk_pair_guard (id) values (true);
 revoke all on private.kiosk_pair_guard from public, anon, authenticated;
+
+-- La clave anon (pública) no necesita leer miembros ni membresías: hoy la RLS devuelve 0 filas, y sin el privilegio
+-- un error futuro en una política tampoco los expondría (red team ABU9-10).
+revoke all on public.members, public.memberships, public.membership_status from anon;
 
 -- =====================================================================
 -- 2. REGISTRO DE CONSULTAS (para los topes; nunca la cédula)
@@ -88,13 +95,15 @@ create table public.pqrs (
   message           text not null check (char_length(message) between 10 and 1000),
   member_id         uuid references public.members(id) on delete set null,
   document_id       text check (document_id is null or document_id ~ '^[0-9A-Za-z-]{5,20}$'),
-  is_anonymous      boolean generated always as (member_id is null and document_id is null) stored,
+  -- Se guarda al recibirla (no se calcula): si luego se borra el miembro, sigue sin ser anónima (CAO9-5).
+  is_anonymous      boolean not null,
   created_on_device timestamptz not null,
   received_at       timestamptz not null default now(),
   status            text not null default 'new' check (status in ('new', 'attended')),
   attended_by       uuid references auth.users(id) on delete set null,
   attended_at       timestamptz,
-  constraint pqrs_attended check ((status = 'attended') = (attended_at is not null))
+  constraint pqrs_attended check ((status = 'attended') = (attended_at is not null)),
+  constraint pqrs_anonymous check (not is_anonymous or (member_id is null and document_id is null))
 );
 
 create index pqrs_status_idx on public.pqrs (status, received_at desc);
@@ -116,6 +125,7 @@ create policy "pqrs: staff lee"
 -- 4. AVISOS: TIPO NUEVO
 -- =====================================================================
 -- pqrs_received: a socios y coaches, sin el texto (el push pasa por Google/Apple).
+-- kiosk_paired: a los socios, cuando se vincula una tablet (si no fue uno de ellos, la revocan; ABU9-5).
 alter table public.notifications drop constraint if exists notifications_type_check;
 alter table public.notifications add constraint notifications_type_check check (type in (
   'like', 'comment', 'follow',
@@ -125,7 +135,7 @@ alter table public.notifications add constraint notifications_type_check check (
   'renewal_pending', 'link_request', 'bridge_offline', 'access_command_failed', 'weekly_summary',
   'announcement',
   'payment_reported', 'payment_reviewed',
-  'pqrs_received'
+  'pqrs_received', 'kiosk_paired'
 ));
 
 -- =====================================================================
@@ -175,6 +185,28 @@ as $$
   select regexp_replace(coalesce(p_document, ''), '[^0-9A-Za-z-]', '', 'g');
 $$;
 
+-- Primera palabra con letras, solo letras, apóstrofo y guion, en mayúscula inicial y de máx. 20 caracteres.
+-- "JUAN PÉREZ" → "Juan"; "💪 JUAN" → "Juan"; "O'NEIL" → "O'neil"; sin letras → null.
+create or replace function private.kiosk_first_name(p_name text)
+returns text
+language sql immutable set search_path = ''
+as $$
+  select nullif(left(initcap((regexp_match(coalesce(p_name, ''), '[[:alpha:]][[:alpha:]''-]*'))[1]), 20), '');
+$$;
+
+-- Texto de una PQRS: sin caracteres de control (salvo el salto de línea) ni de formato invisibles (ancho cero,
+-- dirección del texto, BOM); los espacios especiales pasan a espacio normal.
+create or replace function private.kiosk_clean_text(p_text text)
+returns text
+language sql immutable set search_path = ''
+as $$
+  select btrim(regexp_replace(
+    regexp_replace(
+      regexp_replace(coalesce(p_text, ''), '[\x01-\x09\x0B-\x1F\x7F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]', '', 'g'),
+      '[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]', ' ', 'g'),
+    '\n{3,}', E'\n\n', 'g'), E' \n');
+$$;
+
 -- =====================================================================
 -- 6. RPC DE LOS SOCIOS (PWA)
 -- =====================================================================
@@ -217,11 +249,13 @@ begin
     raise exception 'No se pudo generar el código, intenta de nuevo' using errcode = '22023';
   end if;
 
-  return jsonb_build_object('device_id', v_id, 'code', v_code, 'expires_at', v_expires);
+  -- server_now: la PWA calcula la cuenta regresiva con la hora del servidor, no la del celular (CAO9-9).
+  return jsonb_build_object('device_id', v_id, 'code', v_code, 'expires_at', v_expires, 'server_now', now());
 end;
 $$;
 
--- Quita el acceso a una tablet (S4). No toca a ningún otro usuario.
+-- Quita el acceso a una tablet (S4). No toca a ningún otro usuario. Una vinculación que nunca se usó (código
+-- pendiente o vencido) se borra de la lista.
 create or replace function public.revoke_kiosk_device(p_device_id uuid)
 returns void
 language plpgsql security definer set search_path = ''
@@ -229,6 +263,11 @@ as $$
 begin
   if not private.is_partner() then
     raise exception 'Permiso denegado' using errcode = '42501';
+  end if;
+  delete from public.kiosk_devices
+  where id = p_device_id and paired_at is null and token_hash is null and revoked_at is null;
+  if found then
+    return;
   end if;
   update public.kiosk_devices
   set revoked_at = now(), revoked_by = auth.uid(), token_hash = null, pair_code_hash = null
@@ -250,15 +289,20 @@ begin
   if not private.is_staff() then
     raise exception 'Permiso denegado' using errcode = '42501';
   end if;
+  select * into v_row from public.pqrs where id = p_id for update;
+  if not found then
+    raise exception 'PQRS no encontrada' using errcode = 'P0002';
+  end if;
+  -- Ya está como se pide (dos personas tocaron a la vez): no se pisa quién ni cuándo (CAO9-11).
+  if (v_row.status = 'attended') = coalesce(p_attended, false) then
+    return v_row;
+  end if;
   update public.pqrs
   set status      = case when p_attended then 'attended' else 'new' end,
       attended_by = case when p_attended then auth.uid() end,
       attended_at = case when p_attended then now() end
   where id = p_id
   returning * into v_row;
-  if not found then
-    raise exception 'PQRS no encontrada' using errcode = 'P0002';
-  end if;
   return v_row;
 end;
 $$;
@@ -291,11 +335,11 @@ begin
   end if;
 
   if v_dev.id is null then
-    if v_guard.window_start is null or v_guard.window_start < now() - interval '15 minutes' then
+    if v_guard.window_start is null or v_guard.window_start < now() - interval '10 minutes' then
       update private.kiosk_pair_guard set failures = 1, window_start = now() where id;
-    elsif v_guard.failures + 1 >= 10 then
+    elsif v_guard.failures + 1 >= 20 then
       update private.kiosk_pair_guard
-      set failures = 0, window_start = null, locked_until = now() + interval '15 minutes' where id;
+      set failures = 0, window_start = null, locked_until = now() + interval '2 minutes' where id;
     else
       update private.kiosk_pair_guard set failures = failures + 1 where id;
     end if;
@@ -310,12 +354,19 @@ begin
   where id = v_dev.id;
   update private.kiosk_pair_guard set failures = 0, window_start = null where id;
 
+  perform private.notify(private.role_user_ids(array['partner']), 'kiosk_paired',
+    'Tablet vinculada',
+    '"' || v_dev.name || '" ya consulta membresías y envía PQRS. Si no fuiste tú ni otro socio, quítale el acceso.',
+    '/manage/settings/kiosk', jsonb_build_object('device_id', v_dev.id));
+
   return jsonb_build_object('result', 'paired', 'token', v_token, 'device_name', v_dev.name);
 end;
 $$;
 
 -- Cédula → primer nombre, estado y días/clases (S1, S3, R1, R1b). Topes por tablet en ventana deslizante:
--- 10 por minuto, 300 por día y 20 no encontradas por hora. Las rechazadas por tope no se registran.
+-- 10 por minuto y 1000 por día. Con 20 no encontradas en la última hora pasa a "modo lento": máx. 2 por minuto (no
+-- se bloquea: un atleta que digita cédulas falsas no deja al box sin consulta; red team ABU9-1). La tablet ya
+-- frena a 5 por minuto (CA1.5). Las rechazadas por tope no se registran.
 create or replace function public.kiosk_membership_lookup(p_token text, p_document text)
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -326,6 +377,8 @@ declare
   v_retry  int := 0;
   v_count  int;
   v_oldest timestamptz;
+  v_misses int;
+  v_cap    int;
   v_row    record;
   v_found  boolean := false;
   v_status text;
@@ -335,20 +388,22 @@ begin
     return jsonb_build_object('result', 'unauthorized');
   end if;
 
-  select count(*), min(at) into v_count, v_oldest from public.kiosk_lookups
-  where device_id = v_dev and at > now() - interval '1 minute';
-  if v_count >= 10 then
+  select count(*) into v_misses from public.kiosk_lookups l
+  where l.device_id = v_dev and not l.found and l.at > now() - interval '1 hour';
+  -- Por minuto: 10, o 2 en modo lento. retry = cuando salga de la ventana la que deja pasar a la siguiente.
+  v_cap := case when v_misses >= 20 then 2 else 10 end;
+  select count(*), min(at) into v_count, v_oldest from (
+    select at from public.kiosk_lookups
+    where device_id = v_dev and at > now() - interval '1 minute'
+    order by at desc limit v_cap
+  ) w;
+  if v_count >= v_cap then
     v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 minute'));
   end if;
   select count(*), min(at) into v_count, v_oldest from public.kiosk_lookups
   where device_id = v_dev and at > now() - interval '1 day';
-  if v_count >= 300 then
+  if v_count >= 1000 then
     v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 day'));
-  end if;
-  select count(*), min(l.at) into v_count, v_oldest from public.kiosk_lookups l
-  where l.device_id = v_dev and not l.found and l.at > now() - interval '1 hour';
-  if v_count >= 20 then
-    v_retry := greatest(v_retry, private.kiosk_retry(v_oldest, interval '1 hour'));
   end if;
   if v_retry > 0 then
     return jsonb_build_object('result', 'rate_limited', 'retry_seconds', v_retry);
@@ -379,8 +434,8 @@ begin
   return jsonb_build_object(
     'result', 'found',
     -- En HikCentral el nombre va primero (decisión del dueño, D53).
-    'first_name', left(coalesce(nullif(trim(v_row.profile_first_name), ''),
-                                initcap(split_part(trim(v_row.full_name), ' ', 1))), 20),
+    'first_name', coalesce(private.kiosk_first_name(v_row.profile_first_name),
+                           private.kiosk_first_name(v_row.full_name)),
     'status', v_status,
     'days_left', case when v_status in ('active', 'expiring_soon') and v_row.classes_total is null
                       then greatest(v_row.days_left, 0) end,
@@ -391,7 +446,9 @@ end;
 $$;
 
 -- PQRS desde la tablet (R6, S5). Orden: tablet → repetida → validar → tope → guardar.
--- La respuesta no dice si la cédula es de un miembro.
+-- La respuesta no dice si la cédula es de un miembro. Una cédula que no sirve (menos de 5 o más de 20 caracteres
+-- tras limpiarla) no hace perder la PQRS: se guarda como anónima (CAO9-2). El mismo texto de la misma tablet en
+-- 10 min → duplicate (ABU9-3). Al staff le llega a lo sumo un aviso cada 15 min (las demás se ven en la lista).
 create or replace function public.kiosk_submit_pqrs(
   p_token      text,
   p_id         uuid,
@@ -413,6 +470,7 @@ declare
   v_count   int;
   v_oldest  timestamptz;
   v_id      uuid;
+  v_created timestamptz;
 begin
   v_dev := private.kiosk_device(p_token);
   if v_dev is null then
@@ -429,16 +487,20 @@ begin
   if v_kind not in ('peticion', 'queja', 'reclamo', 'sugerencia') then
     return jsonb_build_object('result', 'invalid', 'message', 'Tipo de PQRS no válido');
   end if;
-  -- Sin caracteres de control (salvo el salto de línea).
-  v_message := trim(regexp_replace(coalesce(p_message, ''), '[\x01-\x09\x0B-\x1F\x7F]', '', 'g'));
-  if char_length(v_message) < 10 or char_length(v_message) > 1000 then
+  v_message := private.kiosk_clean_text(p_message);
+  if char_length(v_message) < 10 or char_length(v_message) > 1000
+     or char_length(regexp_replace(v_message, '\s', '', 'g')) < 5 then
     return jsonb_build_object('result', 'invalid', 'message', 'El mensaje debe tener entre 10 y 1000 caracteres');
   end if;
-  if nullif(trim(coalesce(p_document, '')), '') is not null then
-    v_doc := private.kiosk_document(p_document);
-    if length(v_doc) < 5 or length(v_doc) > 20 then
-      return jsonb_build_object('result', 'invalid', 'message', 'La cédula no es válida');
-    end if;
+  v_doc := private.kiosk_document(p_document);
+  if length(v_doc) < 5 or length(v_doc) > 20 then
+    v_doc := null;
+  end if;
+
+  if exists (select 1 from public.pqrs
+             where device_id = v_dev and kind = v_kind and message = v_message
+               and received_at > now() - interval '10 minutes') then
+    return jsonb_build_object('result', 'duplicate');
   end if;
 
   select count(*), min(received_at) into v_count, v_oldest from public.pqrs
@@ -459,20 +521,23 @@ begin
     select id into v_member from public.members where document_id = v_doc;
   end if;
 
-  insert into public.pqrs (id, device_id, kind, message, member_id, document_id, created_on_device)
-  values (
-    p_id, v_dev, v_kind, v_message, v_member,
-    case when v_member is null then v_doc end,
-    case when p_created_at is null or p_created_at > now() + interval '5 minutes'
-              or p_created_at < now() - interval '90 days' then now()
-         else p_created_at end
-  )
+  -- Fecha de la tablet: en el futuro (más de 5 min) o de hace más de 30 días → ahora (reloj desajustado).
+  v_created := case when p_created_at is null or p_created_at > now() + interval '5 minutes'
+                         or p_created_at < now() - interval '30 days' then now()
+                    else p_created_at end;
+  insert into public.pqrs (id, device_id, kind, message, member_id, document_id, is_anonymous, created_on_device)
+  values (p_id, v_dev, v_kind, v_message, v_member, case when v_member is null then v_doc end, v_doc is null,
+          v_created)
   on conflict (id) do nothing
   returning id into v_id;
   if v_id is null then
     return jsonb_build_object('result', 'duplicate');
   end if;
 
+  if exists (select 1 from public.notifications
+             where type = 'pqrs_received' and created_at > now() - interval '15 minutes') then
+    return jsonb_build_object('result', 'saved');
+  end if;
   perform private.notify(private.role_user_ids(array['partner', 'coach']), 'pqrs_received',
     'Nueva PQRS desde la tablet',
     'Llegó ' || case v_kind when 'peticion' then 'una petición' when 'queja' then 'una queja'
@@ -508,6 +573,8 @@ revoke all on function private.kiosk_hash(text) from public, anon, authenticated
 revoke all on function private.kiosk_device(text) from public, anon, authenticated;
 revoke all on function private.kiosk_retry(timestamptz, interval) from public, anon, authenticated;
 revoke all on function private.kiosk_document(text) from public, anon, authenticated;
+revoke all on function private.kiosk_first_name(text) from public, anon, authenticated;
+revoke all on function private.kiosk_clean_text(text) from public, anon, authenticated;
 revoke all on function private.job_kiosk_cleanup() from public, anon, authenticated;
 
 revoke all on function public.create_kiosk_pairing(text) from public, anon, authenticated;
