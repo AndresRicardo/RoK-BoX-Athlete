@@ -86,6 +86,10 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 
 ## Bitácora
 
+### 2026-12-01 (2) — Claude Code (tablet del box: paso 10 del kiosco)
+- La tablet ya consulta la membresía contra DEV (repo `rokbox-kiosco`, "Mi membresía" + "Conexión con Athlete").
+- Por el red team del paso 10, `0033` (aún solo en DEV) cambia el tope diario de 1000 por uno de **200 por hora**, y el "modo lento" se activa con 20 no encontradas en **15 min** (antes 1 h). `kiosk_test.sql` **84/84**.
+
 ### 2026-12-01 — Claude Code (tablet del box, D53; paso 9 del repo `rokbox-kiosco`)
 - `0033_kiosk.sql` (aplicada **solo en DEV**): `kiosk_devices` (token y código solo como hash), `kiosk_lookups` (sin cédula), `pqrs`; RPC `kiosk_pair`, `kiosk_membership_lookup`, `kiosk_submit_pqrs` (anon + token, siempre `{result}`), `create_kiosk_pairing`, `revoke_kiosk_device` (socios), `set_pqrs_status` (staff); avisos `pqrs_received` y `kiosk_paired`; limpieza diaria por cron. `anon` sin privilegios en `members`, `memberships` y `membership_status`. Tipos regenerados.
 - App: Gestión → **PQRS** (Nuevas / Atendidas, "Dice ser … sin verificar", marcar atendida) y Ajustes → **Tablet del box** (vincular con código, cuenta regresiva con la hora del servidor, quitar acceso).
