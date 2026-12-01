@@ -381,8 +381,10 @@ begin
   insert into zz_tests.results (name, ok, detail) values ('pqrs: solo espacios especiales → invalid', v->>'result' = 'invalid', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat(chr(8203), 12) || 'ab' || repeat(E'\n', 12));
   insert into zz_tests.results (name, ok, detail) values ('pqrs: ancho cero y saltos de línea no cuentan → invalid', v->>'result' = 'invalid', v::text);
+  v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat(chr(12644), 12) || repeat(chr(10240), 4) || '!!!');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: rellenos invisibles (hangul, braille) → invalid', v->>'result' = 'invalid', v::text);
   v := public.kiosk_submit_pqrs(t, (select val::uuid from zz_tests.ctx where key = 'q7'), 'sugerencia',
-    E'\u202Eotxet\u202C con\u00A0espacio\u200B raro y más');
+    E'\u202Eotxet\u202C con\u00A0espacio\u200B raro\ty más');
   insert into zz_tests.results (name, ok, detail) values ('pqrs: con caracteres invisibles → se guarda limpia', v->>'result' = 'saved', v::text);
   v := public.kiosk_submit_pqrs(t, null, 'queja', 'Un mensaje suficientemente largo');
   insert into zz_tests.results (name, ok, detail) values ('pqrs: sin id → invalid', v->>'result' = 'invalid', v::text);

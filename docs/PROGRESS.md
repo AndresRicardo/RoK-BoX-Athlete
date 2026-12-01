@@ -86,6 +86,13 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 
 ## Bitácora
 
+### 2026-12-01 — Claude Code (tablet del box, D53; paso 9 del repo `rokbox-kiosco`)
+- `0033_kiosk.sql` (aplicada **solo en DEV**): `kiosk_devices` (token y código solo como hash), `kiosk_lookups` (sin cédula), `pqrs`; RPC `kiosk_pair`, `kiosk_membership_lookup`, `kiosk_submit_pqrs` (anon + token, siempre `{result}`), `create_kiosk_pairing`, `revoke_kiosk_device` (socios), `set_pqrs_status` (staff); avisos `pqrs_received` y `kiosk_paired`; limpieza diaria por cron. `anon` sin privilegios en `members`, `memberships` y `membership_status`. Tipos regenerados.
+- App: Gestión → **PQRS** (Nuevas / Atendidas, "Dice ser … sin verificar", marcar atendida) y Ajustes → **Tablet del box** (vincular con código, cuenta regresiva con la hora del servidor, quitar acceso).
+- Diseño revisado (Goldfish) y red team (seguridad, abuso, caótico) desde el repo del kiosco: `docs/red-team/2026-12-01-paso9-*.md` allá. Corregidos los altos (bloqueo del box por cédulas inexistentes, PQRS perdida por cédula mal escrita, contrato ante HTTP 400) y la mayoría de medios.
+- Tests SQL: `kiosk_test.sql` **83/83** y `management_test.sql` **175/175**. Build OK. Asesor de seguridad: solo las 3 `kiosk_*` ejecutables por anon (a propósito). Recorrido en Chrome headless contra DEV con socio2 (contraseña temporal ya invalidada): PQRS, marcar/volver, vincular con código; sin errores de consola.
+- **Falta para producción:** orden del dueño + backup del día + `db push` de `0033`, cuando la tablet ya consulte bien (pasos 10-11 del kiosco).
+
 ### 2026-11-13 (4) — Claude Code (D50–D52 a producción, por orden del dueño)
 - Backup del día (schema, data y roles) fuera del repo, con el prechequeo guardado al lado. `db push` solo de `0031` y `0032` (verificado con `--dry-run`), sin errores.
 - Poschequeo: filas de atletas iguales al prechequeo, 32 migraciones (última `0032`), 6 trabajos de cron activos, 2 secretos en Vault, últimas llamadas push en 200; buckets `payment-qr` y `payment-receipts`, RPC nuevos, trabajo de "por vencer" nuevo y tipos de aviso nuevos presentes. CLI de vuelta en DEV.

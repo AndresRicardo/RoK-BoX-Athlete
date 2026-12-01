@@ -159,3 +159,43 @@ El bloqueo también se aplica como `set_validity`, con `valid_until` igual al mo
 | `delete_announcement(p_id)` | staff | Borrado lógico; quita sus avisos de la campana de todos. |
 | `mark_announcements_seen(p_ids)` | cualquier usuario | Registra que los vio (una vez por usuario), solo los que puede ver. |
 
+
+## Tablet del box — RöK BoX Kiosco (D53)
+
+La tablet (Android 4.1) llama por **POST** a `/rest/v1/rpc/kiosk_*` con la cabecera `apikey` (la clave pública, la misma
+de la PWA) y su **token**. El token solo sirve en esas tres funciones: con él no se lee ninguna tabla. `anon` no tiene
+privilegios en `members`, `memberships` ni `membership_status`.
+
+| RPC | Quién | Qué hace |
+|---|---|---|
+| `kiosk_pair(p_code)` | tablet (anon) | Cambia el código de 8 dígitos (un solo uso, 10 min) por el token (43 caracteres base64url; solo se guarda su SHA-256). 20 códigos errados en 10 min (de cualquiera) → `rate_limited` 2 min para todos, sin anular el código. Avisa `kiosk_paired` a los socios. |
+| `kiosk_membership_lookup(p_token, p_document)` | tablet | Cédula (se dejan solo `0-9A-Za-z-`) → `{result:"found", first_name, status, days_left, classes_left}` o `{result:"not_found"}`. Ver tabla de estados abajo. Topes por tablet (ventana deslizante): 10 por minuto, 1000 por día; con 20 no encontradas en la última hora, "modo lento" de 2 por minuto. El registro de consultas (`kiosk_lookups`) no guarda la cédula y se borra a los 2 días. |
+| `kiosk_submit_pqrs(p_token, p_id, p_kind, p_message, p_document?, p_created_at?)` | tablet | `p_id` = UUID generado en la tablet (R6). `p_kind`: `peticion`, `queja`, `reclamo`, `sugerencia`. Mensaje de 10–1000 caracteres tras limpiar control e invisibles (y ≥ 5 no blancos). Cédula válida → miembro (o la cédula si no es de nadie); vacía o mal escrita → anónima. Mismo texto de la misma tablet en 10 min → `duplicate`. `p_created_at` (ISO con desfase) se usa si no es futuro ni de hace más de 30 días. Topes: 30 por hora, 100 por día. Aviso `pqrs_received` a socios y coaches, máximo uno cada 15 min, sin el texto. La respuesta no dice si la cédula existe. |
+| `create_kiosk_pairing(p_name)` | socio | `{device_id, code, expires_at, server_now}`. El código se muestra una sola vez. |
+| `revoke_kiosk_device(p_device_id)` | socio | Quita el acceso (el token deja de servir al instante). Una vinculación nunca usada se borra de la lista. |
+| `set_pqrs_status(p_id, p_attended)` | staff | Marca o desmarca atendida. Si ya estaba así, no cambia quién ni cuándo. |
+| `kiosk_devices` (select) | socio | Solo las columnas `id, name, created_at, created_by, paired_at, pair_expires_at, last_seen_at, revoked_at, revoked_by` (nunca `select *`: los hashes no se conceden). |
+| `pqrs` (select) | staff | Con `members(full_name)`. `is_anonymous` se guarda al recibirla. La cédula "con mi cédula" **no está verificada**. |
+
+**Respuestas de la tablet:** siempre HTTP 200 con `result`.
+
+| `result` | Qué hace la tablet |
+|---|---|
+| `found`, `not_found`, `saved`, `duplicate`, `paired` | Éxito |
+| `rate_limited` + `retry_seconds` | Espera y reintenta |
+| `unauthorized` | Token revocado o falso: deja de reintentar y pide vincular otra vez en el modo admin |
+| `invalid` + `message` | Descarta, no reintenta |
+| HTTP 400 de PostgREST (id que no es UUID, fecha mal escrita, `\u0000`) | Descarta (la tablet valida antes de enviar) |
+| Otro error HTTP o de red | Transitorio: reintenta |
+
+**Estados de la consulta (R1, R1b):**
+
+| `status` | Cuándo | Números |
+|---|---|---|
+| `active` / `expiring_soon` | vigente | `days_left` (≥ 0), o `classes_left` si es tiquetera |
+| `overdue` | vencida | ninguno |
+| `no_classes` | tiquetera sin clases | `classes_left` = 0 |
+| `reception` | sin membresía, bloqueado o miembro inactivo | ninguno (sí `first_name`) |
+
+`first_name`: del perfil de la app si está vinculado; si no, la primera palabra con letras de `full_name` (en HikCentral
+el nombre va primero, D53), máximo 20 caracteres.

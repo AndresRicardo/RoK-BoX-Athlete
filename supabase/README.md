@@ -8,11 +8,13 @@
 | `migrations/0030` | Comunicados del box: tabla, RPC, aviso `announcement`, recordatorios y cron (D49). Aplicada en producción el 2026-11-09. |
 | `migrations/0031` | Aviso push al entrar en "por vencer", recordatorio de mensualidad por WhatsApp y medios de pago con QR (D50, D51). Aplicada en producción el 2026-11-13. |
 | `migrations/0032` | Pagos reportados por el atleta con comprobante y confirmación desde Pendientes (D52). Aplicada en producción el 2026-11-13. |
+| `migrations/0033` | Tablet del box (RöK BoX Kiosco, D53): credencial propia y revocable, consulta de membresía por cédula con topes, PQRS y avisos al staff. **Solo en DEV.** |
 | `functions/send-push` | Edge Function que envía los avisos como Web Push (F5). |
 | `scripts/configure-push.mjs` | Configura el secreto entre la base y `send-push` (Vault + secreto de la función). |
 | `scripts/prod/` | Paso a producción: prechequeo, correcciones de datos (E17/E18), alta de socios y poschequeo. Se usan según [`docs/RUNBOOK_PRODUCCION.md`](../docs/RUNBOOK_PRODUCCION.md). |
 | `seed.sql` | Datos de prueba **solo para DEV** (usuarios `*.dev@rokbox.co`, planes, catálogo, categorías y miembros `ZZTEST`). |
 | `tests/management_test.sql` | Tests de RLS, RPC, cuadre, bridge, invitaciones y trabajos programados. Corren en una transacción que se revierte al final. |
+| `tests/kiosk_test.sql` | Tests de la tablet del box (vinculación, consulta, topes, PQRS, permisos de anon). También en una transacción revertida. |
 | `types/database.types.ts` | Tipos generados (referencia). |
 
 El contrato de datos está en [`docs/RPC_CONTRACT.md`](../docs/RPC_CONTRACT.md).
@@ -23,6 +25,7 @@ El contrato de datos está en [`docs/RPC_CONTRACT.md`](../docs/RPC_CONTRACT.md).
 supabase db reset --linked                                  # DEV desde cero: migraciones + seed (borra todo)
 node supabase/scripts/configure-push.mjs                    # tras un reset: vuelve a conectar la base con send-push
 supabase db query --linked -f supabase/tests/management_test.sql   # tests (resumen en la última fila)
+supabase db query --linked -f supabase/tests/kiosk_test.sql        # tests de la tablet del box
 supabase gen types typescript --linked > supabase/types/database.types.ts
 supabase db advisors --linked --type security
 ```

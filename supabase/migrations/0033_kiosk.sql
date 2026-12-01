@@ -194,16 +194,17 @@ as $$
   select nullif(left(initcap((regexp_match(coalesce(p_name, ''), '[[:alpha:]][[:alpha:]''-]*'))[1]), 20), '');
 $$;
 
--- Texto de una PQRS: sin caracteres de control (salvo el salto de línea) ni de formato invisibles (ancho cero,
--- dirección del texto, BOM); los espacios especiales pasan a espacio normal.
+-- Texto de una PQRS: sin caracteres de control (salvo el salto de línea) ni invisibles (ancho cero, dirección del
+-- texto, BOM, rellenos hangul, braille en blanco); el tabulador y los espacios especiales pasan a espacio normal.
+-- Además el mensaje debe tener al menos 5 letras o números (red team SEG9-8, CAO9-17).
 create or replace function private.kiosk_clean_text(p_text text)
 returns text
 language sql immutable set search_path = ''
 as $$
   select btrim(regexp_replace(
     regexp_replace(
-      regexp_replace(coalesce(p_text, ''), '[\x01-\x09\x0B-\x1F\x7F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]', '', 'g'),
-      '[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]', ' ', 'g'),
+      regexp_replace(coalesce(p_text, ''), '[\x01-\x08\x0B-\x1F\x7F\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFEFF]', '', 'g'),
+      '[\x09\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]', ' ', 'g'),
     '\n{3,}', E'\n\n', 'g'), E' \n');
 $$;
 
@@ -489,7 +490,7 @@ begin
   end if;
   v_message := private.kiosk_clean_text(p_message);
   if char_length(v_message) < 10 or char_length(v_message) > 1000
-     or char_length(regexp_replace(v_message, '\s', '', 'g')) < 5 then
+     or char_length(regexp_replace(v_message, '[^[:alnum:]]', '', 'g')) < 5 then
     return jsonb_build_object('result', 'invalid', 'message', 'El mensaje debe tener entre 10 y 1000 caracteres');
   end if;
   v_doc := private.kiosk_document(p_document);

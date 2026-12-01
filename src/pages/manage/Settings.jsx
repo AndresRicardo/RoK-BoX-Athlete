@@ -1136,10 +1136,9 @@ function KioskSection() {
   const onRevoke = (d) => {
     const msg = d.paired_at
       ? `¿Quitarle el acceso a "${d.name}"? Dejará de consultar membresías y de enviar PQRS hasta que la vincules otra vez.`
-      : `¿Anular el código de "${d.name}"?`;
-    // Un código vencido se quita sin preguntar: ya no sirve.
-    const expired = !d.paired_at && new Date(d.pair_expires_at).getTime() <= Date.now();
-    if (!expired && !window.confirm(msg)) return;
+      : `¿Anular el código de "${d.name}"? Si ya venció, solo se quita de la lista.`;
+    // Siempre se pregunta: "vencido" se calcula con el reloj del celular, que puede estar corrido (CAO9-9).
+    if (!window.confirm(msg)) return;
     action.run(async () => {
       await revokeDevice(d.id);
       await refresh();
