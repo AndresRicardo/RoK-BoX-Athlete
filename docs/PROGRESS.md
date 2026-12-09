@@ -90,9 +90,11 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 - `0035_kiosk_pqrs_felicitacion.sql`: nuevo tipo `felicitacion` en `pqrs` (check) y en `kiosk_submit_pqrs` (igual a
   0034 salvo el tipo y el texto del aviso). Gestión → PQRS muestra "Felicitación" (amarillo). Test nuevo en
   `kiosk_test.sql`. Build OK.
-- ⬜ **Sin aplicar:** falta `db push` en DEV y correr `kiosk_test.sql`; luego, con orden del dueño y backup del día,
-  producción (`0035` sola) y `main`. Mientras tanto, una felicitación que llegue de la tablet se rechaza ("Tipo de
-  PQRS no válido") y la tablet la descarta.
+- DEV: `db push` de `0035`; `kiosk_test.sql` **88/88**. `management_test.sql` 174/175: falla "mensualidad: al día no
+  se registra", que depende de la fecha de los datos de DEV (no toca PQRS).
+- **Producción** (orden del dueño, 2026-12-09): backup del día (schema, data, roles) fuera del repo con prechequeo y
+  poschequeo; `db push` solo de `0035` (verificado con `--dry-run`). Poschequeo: filas iguales, 35 migraciones
+  (última `0035`), cron activos, push en 200. CLI de vuelta en DEV. `main` = `develop` → Vercel publica Gestión.
 
 ### 2026-12-01 (3) — Claude Code (tablet del box a producción, D53, por orden del dueño)
 - Tests en DEV antes de subir: `kiosk_test.sql` **86/86**, `management_test.sql` **175/175**; build OK.
