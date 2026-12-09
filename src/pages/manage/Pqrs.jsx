@@ -12,6 +12,7 @@ const KIND_STYLE = {
   queja: 'bg-red-500/15 text-red-400 border-red-500/30',
   reclamo: 'bg-orange-500/15 text-orange-400 border-orange-500/30',
   sugerencia: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+  felicitacion: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/30',
 };
 
 // Una PQRS que esperó en la tablet sin internet llega después de escrita.
@@ -48,7 +49,7 @@ function Sender({ p }) {
   );
 }
 
-// Gestión → PQRS (D53): peticiones, quejas, reclamos y sugerencias que llegan desde la tablet del box.
+// Gestión → PQRS (D53): peticiones, quejas, reclamos, sugerencias y felicitaciones que llegan desde la tablet del box.
 export default function Pqrs() {
   const { fetchPqrs, setPqrsStatus } = useKioskStore();
   const [rows, setRows] = useState(null);

@@ -13,7 +13,7 @@ const SECTIONS = [
   { to: '/manage/debts', label: 'Deudas y ventas', desc: 'Cargos, abonos y ventas de contado', icon: Receipt },
   { to: '/manage/pending', label: 'Pendientes', desc: 'Pagos reportados, HikCentral y vínculos', icon: Inbox, badge: 'pendingCount' },
   { to: '/manage/announcements', label: 'Comunicados', desc: 'Avisos y eventos para los atletas', icon: Megaphone },
-  { to: '/manage/pqrs', label: 'PQRS', desc: 'Peticiones, quejas, reclamos y sugerencias de la tablet', icon: MessageSquareWarning, badge: 'pqrsNew' },
+  { to: '/manage/pqrs', label: 'PQRS', desc: 'Peticiones, quejas, reclamos, sugerencias y felicitaciones de la tablet', icon: MessageSquareWarning, badge: 'pqrsNew' },
   { to: '/manage/cash', label: 'Caja', desc: 'Gastos, ingresos y entregas', icon: Wallet, partnerOnly: true },
   { to: '/manage/settlements', label: 'Cuadres', desc: 'Repartir utilidades entre socios', icon: Scale, partnerOnly: true },
   { to: '/manage/settings', label: 'Ajustes', desc: 'Socios, planes, catálogo y roles', icon: Settings, partnerOnly: true },

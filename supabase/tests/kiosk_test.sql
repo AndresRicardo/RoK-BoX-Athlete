@@ -387,6 +387,11 @@ begin
   insert into zz_tests.results (name, ok, detail) values ('pqrs: con cédula desconocida → saved', v = '{"result":"saved"}'::jsonb, v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'otro', 'Un mensaje suficientemente largo');
   insert into zz_tests.results (name, ok, detail) values ('pqrs: tipo malo → invalid', v->>'result' = 'invalid' and v ? 'message', v::text);
+  v := public.kiosk_submit_pqrs(t, 'f0f0f0f0-0000-4000-8000-000000000035', 'Felicitacion',
+    'Gracias coach por la clase de hoy');
+  insert into zz_tests.results (name, ok, detail) values ('pqrs: felicitación → saved (0035)',
+    v = '{"result":"saved"}'::jsonb
+    and (select kind from public.pqrs where id = 'f0f0f0f0-0000-4000-8000-000000000035') = 'felicitacion', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', '   corto   ');
   insert into zz_tests.results (name, ok, detail) values ('pqrs: mensaje corto → invalid', v->>'result' = 'invalid', v::text);
   v := public.kiosk_submit_pqrs(t, gen_random_uuid(), 'queja', repeat('x', 1001));
@@ -417,6 +422,7 @@ begin
 end $$;
 reset role;
 delete from public.pqrs where id = (select val::uuid from zz_tests.ctx where key = 'q5'); -- no cuenta para los topes
+delete from public.pqrs where id = 'f0f0f0f0-0000-4000-8000-000000000035'; -- tampoco
 
 insert into zz_tests.results (name, ok, detail)
 select 'pqrs: anónima sin miembro ni cédula (S5)', member_id is null and document_id is null and is_anonymous

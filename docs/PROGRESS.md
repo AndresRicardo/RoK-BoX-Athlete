@@ -86,6 +86,14 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 
 ## Bitácora
 
+### 2026-12-09 — Claude Code (felicitaciones desde la tablet, pedido del dueño)
+- `0035_kiosk_pqrs_felicitacion.sql`: nuevo tipo `felicitacion` en `pqrs` (check) y en `kiosk_submit_pqrs` (igual a
+  0034 salvo el tipo y el texto del aviso). Gestión → PQRS muestra "Felicitación" (amarillo). Test nuevo en
+  `kiosk_test.sql`. Build OK.
+- ⬜ **Sin aplicar:** falta `db push` en DEV y correr `kiosk_test.sql`; luego, con orden del dueño y backup del día,
+  producción (`0035` sola) y `main`. Mientras tanto, una felicitación que llegue de la tablet se rechaza ("Tipo de
+  PQRS no válido") y la tablet la descarta.
+
 ### 2026-12-01 (3) — Claude Code (tablet del box a producción, D53, por orden del dueño)
 - Tests en DEV antes de subir: `kiosk_test.sql` **86/86**, `management_test.sql` **175/175**; build OK.
 - Backup del día (schema, data y roles) fuera del repo, con el prechequeo y el poschequeo al lado. `db push` solo de

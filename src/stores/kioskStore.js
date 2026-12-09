@@ -21,6 +21,7 @@ export const PQRS_KINDS = {
   queja: 'Queja',
   reclamo: 'Reclamo',
   sugerencia: 'Sugerencia',
+  felicitacion: 'Felicitación',
 };
 
 // Nunca select('*'): token_hash y pair_code_hash no se le dan a nadie (la consulta fallaría).
