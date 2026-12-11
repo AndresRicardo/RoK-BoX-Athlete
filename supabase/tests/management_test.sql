@@ -415,9 +415,159 @@ begin
   where member_id = 'b0000000-0000-0000-0000-0000000000b3' and status = 'pending';
 end $$;
 
+-- Inicio de la renovación elegido por el staff (0036, D54): hoy, vencimiento o fechas a mano.
+-- b5: R1 (hace 2 h) y R2 (hace 1 h) continúan; R3 "desde el vencimiento". Anular R2 reaplica
+-- R3 desde el fin de R1. b6: R1 (hace 2 h) y R2 con fechas a mano; anular R1 conserva R2.
+reset role;
+insert into public.members (id, full_name) values
+  ('b0000000-0000-0000-0000-0000000000b5', 'ZZTEST Inicio 5'),
+  ('b0000000-0000-0000-0000-0000000000b6', 'ZZTEST Inicio 6'),
+  ('b0000000-0000-0000-0000-0000000000b7', 'ZZTEST Inicio 7');
+set local role authenticated;
+
+do $$
+declare v_r public.membership_renewals;
+begin
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b5',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'));
+  insert into zz_tests.ctx values ('b5_r1', v_r.id::text);
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b6',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'));
+  insert into zz_tests.ctx values ('b6_r1', v_r.id::text);
+end $$;
+reset role;
+update public.membership_renewals set created_at = created_at - interval '2 hours'
+where id in (select val::uuid from zz_tests.ctx where key in ('b5_r1', 'b6_r1'));
+set local role authenticated;
+
+do $$
+declare v_r public.membership_renewals;
+begin
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b5',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'));
+  insert into zz_tests.ctx values ('b5_r2', v_r.id::text);
+end $$;
+reset role;
+update public.membership_renewals set created_at = created_at - interval '1 hour'
+where id = (select val::uuid from zz_tests.ctx where key = 'b5_r2');
+set local role authenticated;
+
+do $$
+declare
+  v_today  date := (now() at time zone 'America/Bogota')::date;
+  v_r      public.membership_renewals;
+  v_ms     public.memberships;
+  v_prev   timestamptz;
+  v_r1_end timestamptz;
+  v_from   timestamptz;
+begin
+  select valid_until, valid_from into v_prev, v_from
+  from public.memberships where member_id = 'b0000000-0000-0000-0000-0000000000b5';
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b5',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'), p_start_mode => 'expiry');
+  insert into zz_tests.results (name, ok, detail)
+  values ('renovar desde el vencimiento continúa desde el fin actual',
+          v_r.start_mode = 'expiry' and v_r.period_start = v_prev
+          and v_r.period_end = private.period_end((v_prev at time zone 'America/Bogota')::date, 1, 0),
+          v_r.period_start::text || ' → ' || v_r.period_end::text);
+
+  perform public.void_renewal((select val::uuid from zz_tests.ctx where key = 'b5_r2'), 'Prueba');
+  select period_end into v_r1_end from public.membership_renewals
+  where id = (select val::uuid from zz_tests.ctx where key = 'b5_r1');
+  select * into v_ms from public.memberships where member_id = 'b0000000-0000-0000-0000-0000000000b5';
+  insert into zz_tests.results (name, ok, detail)
+  values ('anular reaplica "desde el vencimiento" sobre la vigencia recalculada',
+          v_ms.valid_until = private.period_end((v_r1_end at time zone 'America/Bogota')::date, 1, 0),
+          v_ms.valid_until::text);
+
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b5',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'), p_start_mode => 'today');
+  select * into v_ms from public.memberships where member_id = 'b0000000-0000-0000-0000-0000000000b5';
+  insert into zz_tests.results (name, ok, detail)
+  values ('renovar desde hoy reemplaza la vigencia sin cortar el acceso',
+          v_r.start_mode = 'today' and v_r.period_start = now()
+          and v_ms.valid_until = private.period_end(v_today, 1, 0) and v_ms.valid_from = v_from,
+          v_ms.valid_from::text || ' → ' || v_ms.valid_until::text);
+
+  v_r := public.renew_membership('b0000000-0000-0000-0000-0000000000b6',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'),
+    p_start_mode => 'custom', p_start_on => v_today - 3, p_end_on => v_today + 40);
+  insert into zz_tests.ctx values ('b6_r2', v_r.id::text);
+  select * into v_ms from public.memberships where member_id = 'b0000000-0000-0000-0000-0000000000b6';
+  insert into zz_tests.results (name, ok, detail)
+  values ('socio renueva con fechas a mano',
+          v_r.start_mode = 'custom'
+          and v_r.period_start = (v_today - 3)::timestamp at time zone 'America/Bogota'
+          and v_r.period_end = private.period_end(v_today + 40, 0, 0)
+          and v_ms.valid_until = v_r.period_end and v_ms.valid_from = v_r.period_start,
+          v_r.period_start::text || ' → ' || v_r.period_end::text);
+
+  perform public.void_renewal((select val::uuid from zz_tests.ctx where key = 'b6_r1'), 'Prueba');
+  select * into v_ms from public.memberships where member_id = 'b0000000-0000-0000-0000-0000000000b6';
+  insert into zz_tests.results (name, ok, detail)
+  values ('anular una renovación anterior conserva las fechas escritas a mano',
+          v_ms.valid_until = private.period_end(v_today + 40, 0, 0)
+          and v_ms.valid_from = (v_today - 3)::timestamp at time zone 'America/Bogota',
+          v_ms.valid_from::text || ' → ' || v_ms.valid_until::text);
+end $$;
+
+do $$
+declare
+  v_today date := (now() at time zone 'America/Bogota')::date;
+  v_plan  uuid := (select val::uuid from zz_tests.ctx where key = 'plan_mensual');
+  v_p     uuid := (select val::uuid from zz_tests.ctx where key = 'p_ricardo');
+begin
+  begin
+    perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+      p_start_mode => 'custom', p_start_on => v_today, p_end_on => v_today - 1);
+    insert into zz_tests.results (name, ok, detail) values ('fechas a mano invertidas fallan', false, 'no falló');
+  exception when others then
+    insert into zz_tests.results (name, ok, detail) values ('fechas a mano invertidas fallan', sqlstate = '22023', sqlerrm);
+  end;
+  begin
+    perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+      p_start_mode => 'custom', p_start_on => v_today - 30, p_end_on => v_today - 1);
+    insert into zz_tests.results (name, ok, detail) values ('vigencia que ya terminó falla', false, 'no falló');
+  exception when others then
+    insert into zz_tests.results (name, ok, detail) values ('vigencia que ya terminó falla', sqlstate = '22023', sqlerrm);
+  end;
+  begin
+    perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+      p_start_mode => 'expiry');
+    insert into zz_tests.results (name, ok, detail) values ('"desde el vencimiento" sin vigencia anterior falla', false, 'no falló');
+  exception when others then
+    insert into zz_tests.results (name, ok, detail) values ('"desde el vencimiento" sin vigencia anterior falla', sqlstate = '22023', sqlerrm);
+  end;
+  begin
+    perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+      p_start_mode => 'manana');
+    insert into zz_tests.results (name, ok, detail) values ('modo de inicio desconocido falla', false, 'no falló');
+  exception when others then
+    insert into zz_tests.results (name, ok, detail) values ('modo de inicio desconocido falla', sqlstate = '22023', sqlerrm);
+  end;
+end $$;
+
 reset role;
 select set_config('request.jwt.claims', '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}', true);
 set local role authenticated;
+
+do $$
+declare v_today date := (now() at time zone 'America/Bogota')::date;
+begin
+  perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7',
+    (select val::uuid from zz_tests.ctx where key = 'plan_mensual'), 'cash',
+    (select val::uuid from zz_tests.ctx where key = 'p_ricardo'),
+    p_start_mode => 'custom', p_start_on => v_today, p_end_on => v_today + 30);
+  insert into zz_tests.results (name, ok, detail) values ('coach no puede renovar con fechas a mano', false, 'no falló');
+exception when insufficient_privilege then
+  insert into zz_tests.results (name, ok) values ('coach no puede renovar con fechas a mano', true);
+end $$;
 
 -- Deudas, abonos y venta.
 do $$

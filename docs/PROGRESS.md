@@ -86,6 +86,17 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 
 ## Bitácora
 
+### 2026-12-11 — Claude Code (inicio de la renovación elegible, D54, pedido del dueño)
+- `0036_renewal_start_mode.sql`: `renew_membership` recibe `p_start_mode` (`auto` por defecto, `today`, `expiry`,
+  `custom`) y `p_start_on`/`p_end_on` (solo `custom`, solo socios). Se reemplaza la firma de 7 argumentos (las llamadas
+  existentes, como `approve_payment_report`, siguen en `auto`). La renovación guarda `start_mode` y `void_renewal` la
+  reaplica según su modo (las fechas a mano se conservan). Rechaza vigencias que ya habrían terminado.
+- App: la hoja "Renovar" tiene "Inicio de la vigencia" (Desde hoy / Desde vencimiento / Elegir fechas) con la vista
+  previa "Del … al …" calculada como `private.period_end` (`periodEndDate` en `utils/dates.js`). Build OK.
+- DEV: `db push` de `0036`; `management_test.sql` **184/185** (9 tests nuevos ok). Sigue fallando solo "mensualidad: al
+  día no se registra", que depende de la fecha de los datos de DEV.
+- Pendiente: prueba manual en el preview y, con orden del dueño y backup del día, `0036` a producción.
+
 ### 2026-12-09 — Claude Code (felicitaciones desde la tablet, pedido del dueño)
 - `0035_kiosk_pqrs_felicitacion.sql`: nuevo tipo `felicitacion` en `pqrs` (check) y en `kiosk_submit_pqrs` (igual a
   0034 salvo el tipo y el texto del aviso). Gestión → PQRS muestra "Felicitación" (amarillo). Test nuevo en

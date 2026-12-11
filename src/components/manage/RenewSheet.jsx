@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import useManageStore from '../../stores/manageStore';
+import useProfileStore from '../../stores/profileStore';
 import {
   Sheet, Field, Select, TextInput, TextArea, MoneyInput, PaymentMethodSelect, PartnerSelect,
-  Button, ErrorBox, Money, useAction,
+  Button, ErrorBox, Money, Segmented, useAction, inputClass,
 } from './ui';
-import { formatDate } from '../../utils/dates';
+import { bogotaDate, formatDate, periodEndDate } from '../../utils/dates';
 
 export function planDuration(plan) {
   if (!plan) return '';
@@ -16,9 +17,11 @@ export function planDuration(plan) {
 }
 
 // Renovar la membresía de un miembro (renew_membership). El ingreso y el comando
-// hacia HikCentral se generan en la base.
+// hacia HikCentral se generan en la base. El inicio se elige (D54): hoy, el vencimiento
+// actual o fechas a mano (solo socios).
 export default function RenewSheet({ open, status, onClose, onDone }) {
   const { plans, partners, myPartnerId, renewMembership } = useManageStore();
+  const isPartner = useProfileStore((state) => state.isPartner);
   const activePlans = plans.filter((p) => p.is_active);
   const [planId, setPlanId] = useState('');
   const [discount, setDiscount] = useState('');
@@ -26,7 +29,14 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
   const [method, setMethod] = useState('cash');
   const [partnerId, setPartnerId] = useState('');
   const [note, setNote] = useState('');
+  const [startMode, setStartMode] = useState('today');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customUntil, setCustomUntil] = useState('');
   const { run, busy, error } = useAction();
+
+  const today = bogotaDate();
+  const expiryDate = status?.valid_until ? bogotaDate(status.valid_until) : null;
+  const isValid = Boolean(status?.valid_until) && new Date(status.valid_until) > new Date();
 
   useEffect(() => {
     if (!open) return;
@@ -37,6 +47,10 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
     setMethod('cash');
     setPartnerId(myPartnerId || partners.find((p) => p.is_active)?.id || '');
     setNote('');
+    // Por defecto, lo de siempre: si sigue vigente, continúa desde el vencimiento; si no, hoy.
+    setStartMode(isValid ? 'expiry' : 'today');
+    setCustomFrom('');
+    setCustomUntil('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -44,14 +58,37 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
   const price = Number(plan?.price || 0);
   const amount = Math.max(0, price - Number(discount || 0));
 
-  // Igual que el servidor: si sigue vigente, la nueva vigencia continúa desde el fin actual.
-  const startsOn = useMemo(() => {
-    const until = status?.valid_until ? new Date(status.valid_until) : null;
-    return until && until > new Date() ? until : new Date();
-  }, [status?.valid_until]);
+  // Misma cuenta que el servidor (private.period_end): la vigencia llega hasta las 23:59:59
+  // del día final. Es solo una vista previa: las fechas definitivas las calcula la base.
+  const planEnd = (from) => (plan ? periodEndDate(from, plan.duration_months, plan.duration_days) : '');
+  const startOn = startMode === 'custom' ? customFrom : startMode === 'expiry' ? expiryDate : today;
+  const endOn = startMode === 'custom' ? customUntil : startOn ? planEnd(startOn) : '';
+  const datesError = !startOn || !endOn
+    ? 'Elige las fechas.'
+    : endOn < startOn
+      ? 'La fecha final es anterior a la inicial.'
+      : endOn < today
+        ? 'Con esas fechas la vigencia ya habría terminado.'
+        : null;
+
+  const modeOptions = [
+    ['today', 'Desde hoy'],
+    ...(expiryDate ? [['expiry', 'Desde vencimiento']] : []),
+    ...(isPartner ? [['custom', 'Elegir fechas']] : []),
+  ];
+
+  const changeMode = (mode) => {
+    if (mode === 'custom' && !customFrom) {
+      // Arranca con las fechas que se estaban viendo, para ajustarlas.
+      setCustomFrom(startOn || today);
+      setCustomUntil(endOn || planEnd(today));
+    }
+    setStartMode(mode);
+  };
 
   const submit = () => run(async () => {
     if (!planId) throw new Error('Elige un plan.');
+    if (datesError) throw new Error(datesError);
     if (Number(discount || 0) > price) throw new Error('El descuento no puede superar el precio.');
     if (Number(discount || 0) > 0 && !discountReason.trim()) throw new Error('Escribe el motivo del descuento.');
     if (amount > 0 && !partnerId) throw new Error('Elige el socio que recibe el dinero.');
@@ -63,6 +100,9 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
       discount: Number(discount || 0),
       discountReason,
       note,
+      startMode,
+      startOn,
+      endOn,
     });
     onDone?.();
     onClose();
@@ -74,7 +114,7 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
       title={`Renovar · ${status?.full_name || ''}`}
       onClose={onClose}
       footer={(
-        <Button className="w-full py-3" disabled={busy || !planId} onClick={submit}>
+        <Button className="w-full py-3" disabled={busy || !planId || Boolean(datesError)} onClick={submit}>
           {busy ? 'Renovando...' : <>Renovar por <Money value={amount} /></>}
         </Button>
       )}
@@ -90,11 +130,38 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
         </Select>
       </Field>
 
-      <div className="p-3 rounded-xl bg-[#0A0A0C] border border-white/5 text-xs text-gray-300">
-        Empieza el <strong className="text-white">{formatDate(startsOn, { withYear: true })}</strong>
-        {status?.valid_until && new Date(status.valid_until) > new Date()
-          ? ' (al terminar la vigencia actual).'
-          : ' (hoy).'}
+      <Field label="Inicio de la vigencia">
+        <Segmented options={modeOptions} value={startMode} onChange={changeMode} />
+      </Field>
+
+      {startMode === 'custom' && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Desde">
+            <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className={`${inputClass} text-xs`} />
+          </Field>
+          <Field label="Vence">
+            <input type="date" value={customUntil} onChange={(e) => setCustomUntil(e.target.value)} className={`${inputClass} text-xs`} />
+          </Field>
+        </div>
+      )}
+
+      <div className="p-3 rounded-xl bg-[#0A0A0C] border border-white/5 text-xs text-gray-300 space-y-1">
+        {datesError ? (
+          <p className="text-orange-400">{datesError}</p>
+        ) : (
+          <p>
+            Del <strong className="text-white">{formatDate(startOn, { withYear: true })}</strong> al{' '}
+            <strong className="text-white">{formatDate(endOn, { withYear: true })}</strong>.
+          </p>
+        )}
+        {status?.valid_until && (
+          <p className="text-gray-400">
+            {isValid ? 'Vigente' : 'Vencida'} hasta el {formatDate(expiryDate, { withYear: true })}.
+            {startMode === 'today' && isValid && ' La nueva vigencia reemplaza la actual.'}
+            {startMode === 'expiry' && !isValid && ' Los días vencidos cuentan dentro del plan.'}
+            {startMode === 'custom' && isValid && endOn && endOn < expiryDate && ' Termina antes que la vigencia actual.'}
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3">

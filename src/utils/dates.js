@@ -35,6 +35,18 @@ export function addDays(dateStr, days) {
   return d.toISOString().slice(0, 10);
 }
 
+/** Suma meses como Postgres (`date + interval`): el 31 de enero + 1 mes es el 28/29 de febrero. */
+export function addMonths(dateStr, months) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(d, lastDay))).toISOString().slice(0, 10);
+}
+
+/** Último día de una vigencia que empieza el día `dateStr`, igual que private.period_end. */
+export function periodEndDate(dateStr, months = 0, days = 0) {
+  return addDays(addMonths(dateStr, months || 0), days || 0);
+}
+
 /** Primer y último día del mes de 'YYYY-MM-DD', desplazado `offset` meses. */
 export function monthRange(dateStr = bogotaDate(), offset = 0) {
   const [y, m] = dateStr.split('-').map(Number);

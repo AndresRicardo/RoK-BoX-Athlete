@@ -124,7 +124,8 @@ const useManageStore = create((set, get) => ({
     p_notes: fields.notes,
   }),
 
-  renewMembership: ({ memberId, planId, paymentMethod, partnerId, discount, discountReason, note }) =>
+  // startMode: 'auto' | 'today' | 'expiry' | 'custom' (startOn/endOn 'YYYY-MM-DD', solo 'custom').
+  renewMembership: ({ memberId, planId, paymentMethod, partnerId, discount, discountReason, note, startMode, startOn, endOn }) =>
     rpc('renew_membership', {
       p_member_id: memberId,
       p_plan_id: planId,
@@ -133,6 +134,9 @@ const useManageStore = create((set, get) => ({
       p_discount: discount || 0,
       p_discount_reason: discountReason || null,
       p_note: note || null,
+      p_start_mode: startMode || 'auto',
+      p_start_on: startMode === 'custom' ? startOn : null,
+      p_end_on: startMode === 'custom' ? endOn : null,
     }),
 
   consumeClass: (memberId) => rpc('use_class', { p_member_id: memberId }),
