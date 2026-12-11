@@ -95,6 +95,9 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
   previa "Del … al …" calculada como `private.period_end` (`periodEndDate` en `utils/dates.js`). Build OK.
 - DEV: `db push` de `0036`; `management_test.sql` **184/185** (9 tests nuevos ok). Sigue fallando solo "mensualidad: al
   día no se registra", que depende de la fecha de los datos de DEV.
+- Ajuste del dueño (pagos atrasados): `0036` (solo en DEV, se editó y se reaplicaron `renew_membership` y
+  `notify_renewal`) ya no rechaza un periodo que terminó: la membresía queda vencida desde su fin y se pone al día
+  renovando otra vez desde el vencimiento. La hoja lo advierte. `management_test.sql` **186/187** (misma falla de fecha).
 - Pendiente: prueba manual en el preview y, con orden del dueño y backup del día, `0036` a producción.
 
 ### 2026-12-09 — Claude Code (felicitaciones desde la tablet, pedido del dueño)

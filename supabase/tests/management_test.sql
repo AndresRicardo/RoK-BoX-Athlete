@@ -532,13 +532,6 @@ begin
   end;
   begin
     perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
-      p_start_mode => 'custom', p_start_on => v_today - 30, p_end_on => v_today - 1);
-    insert into zz_tests.results (name, ok, detail) values ('vigencia que ya terminó falla', false, 'no falló');
-  exception when others then
-    insert into zz_tests.results (name, ok, detail) values ('vigencia que ya terminó falla', sqlstate = '22023', sqlerrm);
-  end;
-  begin
-    perform public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
       p_start_mode => 'expiry');
     insert into zz_tests.results (name, ok, detail) values ('"desde el vencimiento" sin vigencia anterior falla', false, 'no falló');
   exception when others then
@@ -551,6 +544,45 @@ begin
   exception when others then
     insert into zz_tests.results (name, ok, detail) values ('modo de inicio desconocido falla', sqlstate = '22023', sqlerrm);
   end;
+end $$;
+
+-- Pago atrasado (D54): el miembro venció hace 40 días y paga mes a mes desde el vencimiento.
+-- El primer mes ya terminó: se registra y la membresía sigue vencida; el segundo la pone al día.
+do $$
+declare
+  v_today date := (now() at time zone 'America/Bogota')::date;
+  v_plan  uuid := (select val::uuid from zz_tests.ctx where key = 'plan_mensual');
+  v_p     uuid := (select val::uuid from zz_tests.ctx where key = 'p_ricardo');
+  v_r1    public.membership_renewals;
+  v_r2    public.membership_renewals;
+  v_st    text;
+begin
+  v_r1 := public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+    p_start_mode => 'custom', p_start_on => v_today - 70, p_end_on => v_today - 40);
+  select status into v_st from public.membership_status where member_id = 'b0000000-0000-0000-0000-0000000000b7';
+  insert into zz_tests.results (name, ok, detail)
+  values ('pago atrasado con fechas a mano: periodo ya terminado se registra',
+          v_r1.period_end = private.period_end(v_today - 40, 0, 0) and v_st = 'overdue', v_st);
+
+  v_r1 := public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+    p_start_mode => 'expiry');
+  select status into v_st from public.membership_status where member_id = 'b0000000-0000-0000-0000-0000000000b7';
+  insert into zz_tests.results (name, ok, detail)
+  values ('pago atrasado desde el vencimiento: el mes ya pasado deja la membresía vencida',
+          v_r1.period_start = private.period_end(v_today - 40, 0, 0)
+          and v_r1.period_end = private.period_end(v_today - 40, 1, 0)
+          and v_r1.period_end < now() and v_st = 'overdue',
+          v_r1.period_start::text || ' → ' || v_r1.period_end::text || ' ' || v_st);
+
+  v_r2 := public.renew_membership('b0000000-0000-0000-0000-0000000000b7', v_plan, 'cash', v_p,
+    p_start_mode => 'expiry');
+  select status into v_st from public.membership_status where member_id = 'b0000000-0000-0000-0000-0000000000b7';
+  insert into zz_tests.results (name, ok, detail)
+  values ('pago atrasado: el siguiente mes continúa y la pone al día',
+          v_r2.period_start = v_r1.period_end
+          and v_r2.period_end = private.period_end((v_r1.period_end at time zone 'America/Bogota')::date, 1, 0)
+          and v_r2.period_end > now() and v_st <> 'overdue',
+          v_r2.period_start::text || ' → ' || v_r2.period_end::text || ' ' || v_st);
 end $$;
 
 reset role;

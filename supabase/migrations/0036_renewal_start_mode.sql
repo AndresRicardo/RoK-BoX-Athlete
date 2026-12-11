@@ -5,11 +5,13 @@
 --               Lo usan quienes no eligen nada (p. ej. approve_payment_report).
 --   * 'today'   desde hoy, aunque siga vigente (la vigencia actual se reemplaza).
 --   * 'expiry'  desde la fecha de vencimiento de la membresía, aunque ya haya vencido
---               (cobro retroactivo). Exige una vigencia anterior.
+--               (pago atrasado: el miembro siguió viniendo sin pagar). Exige una vigencia anterior.
 --   * 'custom'  inicio y fin escritos a mano (solo socios, como la corrección de fechas):
 --               desde las 00:00 del día inicial hasta las 23:59:59 del día final, Bogotá.
--- En todos los modos la vigencia resultante debe terminar después de ahora. Las clases que le
--- quedan a una tiquetera vigente se suman igual que antes.
+-- Con 'expiry' o 'custom' el periodo pagado puede haber terminado ya (pago de un mes atrasado):
+-- se registra igual y la membresía sigue vencida, ahora desde el fin de ese periodo; para
+-- ponerla al día se renueva otra vez. Las clases que le quedan a una tiquetera vigente se
+-- suman igual que antes.
 -- Si la membresía sigue vigente, el acceso no se corta: valid_from queda en el menor entre el
 -- inicio actual y el nuevo (si el nuevo inicio deja un hueco, el miembro conserva el acceso en él).
 --
@@ -112,11 +114,6 @@ begin
       v_start := now();
     end if;
     v_end := private.period_end(v_base, v_plan.duration_months, v_plan.duration_days);
-  end if;
-
-  if v_end <= now() then
-    raise exception 'Con esas fechas la vigencia ya habría terminado (%)',
-      to_char(v_end at time zone 'America/Bogota', 'DD/MM/YYYY') using errcode = '22023';
   end if;
 
   if v_plan.kind = 'class_pack' then
@@ -310,5 +307,44 @@ begin
   end if;
 
   return v_ren;
+end;
+$$;
+
+-- Aviso al atleta: un pago atrasado cuyo periodo ya terminó no dice "vigente hasta" (igual que
+-- en 0020 en lo demás).
+create or replace function private.notify_renewal()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_member public.members;
+begin
+  select * into v_member from public.members where id = new.member_id;
+
+  if new.payment_status = 'pending' and new.voided_at is null
+     and (tg_op = 'INSERT') then
+    perform private.notify(private.role_user_ids(array['partner']), 'renewal_pending',
+      'Renovación sin pago registrado',
+      v_member.full_name || ' fue renovado en HikCentral hasta '
+        || to_char(new.period_end at time zone 'America/Bogota', 'DD/MM/YYYY') || '. Registra el pago.',
+      '/gestion/pendientes', jsonb_build_object('renewal_id', new.id, 'member_id', new.member_id));
+  end if;
+
+  if new.voided_at is null and (tg_op = 'INSERT' or old.period_end is distinct from new.period_end
+                                 or (old.payment_status = 'pending' and new.payment_status = 'paid')) then
+    if new.period_end > now() then
+      perform private.notify(array[v_member.profile_id], 'membership_renewed', 'Membresía renovada',
+        'Tu plan ' || new.plan_name || ' está vigente hasta '
+          || to_char(new.period_end at time zone 'America/Bogota', 'DD/MM/YYYY') || '.',
+        '/', jsonb_build_object('renewal_id', new.id));
+    else
+      perform private.notify(array[v_member.profile_id], 'membership_renewed', 'Pago de membresía registrado',
+        'Se registró el pago de tu plan ' || new.plan_name || ' del '
+          || to_char(new.period_start at time zone 'America/Bogota', 'DD/MM/YYYY') || ' al '
+          || to_char(new.period_end at time zone 'America/Bogota', 'DD/MM/YYYY') || '.',
+        '/', jsonb_build_object('renewal_id', new.id));
+    end if;
+  end if;
+  return null;
 end;
 $$;

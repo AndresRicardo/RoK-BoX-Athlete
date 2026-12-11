@@ -67,9 +67,9 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
     ? 'Elige las fechas.'
     : endOn < startOn
       ? 'La fecha final es anterior a la inicial.'
-      : endOn < today
-        ? 'Con esas fechas la vigencia ya habría terminado.'
-        : null;
+      : null;
+  // Pago atrasado (D54): el periodo pagado ya terminó y la membresía sigue vencida.
+  const coversPastPeriod = !datesError && endOn < today;
 
   const modeOptions = [
     ['today', 'Desde hoy'],
@@ -160,6 +160,12 @@ export default function RenewSheet({ open, status, onClose, onDone }) {
             {startMode === 'today' && isValid && ' La nueva vigencia reemplaza la actual.'}
             {startMode === 'expiry' && !isValid && ' Los días vencidos cuentan dentro del plan.'}
             {startMode === 'custom' && isValid && endOn && endOn < expiryDate && ' Termina antes que la vigencia actual.'}
+          </p>
+        )}
+        {coversPastPeriod && (
+          <p className="text-orange-400">
+            Pago atrasado: este periodo ya terminó, así que la membresía seguirá vencida (desde el{' '}
+            {formatDate(endOn, { withYear: true })}). Para ponerla al día, renueva otra vez desde el vencimiento.
           </p>
         )}
       </div>
