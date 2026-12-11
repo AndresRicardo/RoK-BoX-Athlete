@@ -98,7 +98,11 @@ Leyenda: `[ ]` pendiente · `[~]` en curso · `[x]` hecho · `[-]` descartado
 - Ajuste del dueño (pagos atrasados): `0036` (solo en DEV, se editó y se reaplicaron `renew_membership` y
   `notify_renewal`) ya no rechaza un periodo que terminó: la membresía queda vencida desde su fin y se pone al día
   renovando otra vez desde el vencimiento. La hoja lo advierte. `management_test.sql` **186/187** (misma falla de fecha).
-- Pendiente: prueba manual en el preview y, con orden del dueño y backup del día, `0036` a producción.
+- **Producción** (orden del dueño, 2026-12-11): backup del día (schema, data, roles) fuera del repo con prechequeo y
+  poschequeo (hubo que abrir Docker Desktop para `db dump`); `db push` solo de `0036` (verificado con `--dry-run`).
+  Poschequeo: filas iguales, 36 migraciones (última `0036`), cron activos, push en 200; las 41 renovaciones existentes
+  quedan en `start_mode = 'auto'` y `renew_membership` no es ejecutable por `anon`. CLI de vuelta en DEV.
+  `main` = `develop` → Vercel publica la hoja Renovar nueva.
 
 ### 2026-12-09 — Claude Code (felicitaciones desde la tablet, pedido del dueño)
 - `0035_kiosk_pqrs_felicitacion.sql`: nuevo tipo `felicitacion` en `pqrs` (check) y en `kiosk_submit_pqrs` (igual a
